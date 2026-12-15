@@ -1331,7 +1331,7 @@
         <button type="button" id="btn-st-gen-img" class="btn-p tap" style="width:100%;margin-top:12px;" onclick="runStudioGenImage()">Tạo hình ảnh ngay</button>
       </div>
       <div style="font-size:13px;color:var(--ink-2);margin:10px 0 6px;">Ảnh đã tạo gần đây (${mediaImgs.length})</div>
-      <div class="media-grid">${mediaImgs.map(m => `<div class="media-tile"><img src="${m.data}" onclick="openLightbox('${m.data}','${esc(m.title || "studio.png")}')" /></div>`).join("") || `<div style="font-size:12.5px;color:var(--ink-3);">Chưa có ảnh nào trong Thư viện.</div>`}</div>`;
+      <div class="media-grid">${mediaImgs.map(m => `<div class="media-tile"><img src="${m.data}" onclick="openLightbox(this.src,'${esc(m.title || "studio.png")}')" /></div>`).join("") || `<div style="font-size:12.5px;color:var(--ink-3);">Chưa có ảnh nào trong Thư viện.</div>`}</div>`;
     } else if (V50.studioTab === "video") {
       box.innerHTML = header + `<div class="card-item">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
