@@ -45,10 +45,10 @@ const ICON_CHECK = `<svg class="check-draw" width="15" height="15" fill="none" s
 const ICON_LOCK = `<svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 
 let db = null;
-const ALL_IDB_STORES = ["chats", "skills", "notebooks", "memories", "library", "kv", "teams", "tutors", "contexts", "mcp", "prompts", "journal", "tasks", "resources", "connectors"];
+const ALL_IDB_STORES = ["chats", "skills", "notebooks", "memories", "library", "kv", "teams", "tutors", "contexts", "mcp", "prompts", "journal", "tasks", "resources", "connectors", "projects"];
 function openDB() {
   return new Promise((res, rej) => {
-    const req = indexedDB.open("ChatGPTProAppDB_v3", 5);
+    const req = indexedDB.open("ChatGPTProAppDB_v3", 6);
     req.onupgradeneeded = e => {
       const d = e.target.result;
       ALL_IDB_STORES.forEach(s => {
@@ -2047,7 +2047,7 @@ function renderMessages() {
   hero.style.display = "none";
   list.innerHTML = compactHtml + resumeHtml + tutorCardHtml + chat.messages.map(m => {
     if (m.role === "user") {
-      const thumbs = (m.atts || []).filter(a => a.dataUrl).map(a => `<img class="user-thumb-img" src="${a.dataUrl}" onclick="openLightbox('${a.dataUrl}')" />`).join("");
+      const thumbs = (m.atts || []).filter(a => a.dataUrl).map(a => `<img class="user-thumb-img" src="${a.dataUrl}" onclick="openLightbox(this.src)" />`).join("");
       const docs = (m.atts || []).filter(a => a.type === "file").map(a => `<span class="cite-pill">${esc(a.name)}</span>`).join("");
       const saveBar = m.suggestSaveTutorId ? `<div class="tutor-auto-save-bar">
         <span>Phát hiện kiến thức mới trên lớp — lưu vào Kho Gia sư?</span>
@@ -2149,7 +2149,7 @@ function renderMessages() {
         <button type="button" class="btn-s tap" style="height:32px;font-size:12px;" onclick="sendRepoTaskToTeam('${esc(m.fetchedRepoUrl)}','${m.id}')">Chuyển cho Đội ngũ AI</button>
       </div>` : ""}
       ${m.citedFile ? `<span class="cite-pill">${esc(m.citedFile)}</span>` : ""}
-      ${m.genImg ? `<img class="gen-img" src="${m.genImg}" onclick="openLightbox('${m.genImg}','${esc(m.downloadName || "api-ai-image.png")}')" />
+      ${m.genImg ? `<img class="gen-img" src="${m.genImg}" onclick="openLightbox(this.src,'${esc(m.downloadName || "api-ai-image.png")}')" />
         <div class="img-act-row">
           <button type="button" class="btn-p tap" style="height:32px;font-size:12px;padding:0 12px;" onclick="saveGeneratedImageFile('${m.id}')">Lưu ${esc(m.downloadName || "ảnh.png")}</button>
           ${m.imagePrompt ? `<button type="button" class="btn-s tap" style="height:32px;font-size:12px;" onclick="S.activeTool='image';sendPrompt(decodeURIComponent('${encodeURIComponent(m.imagePrompt)}'))">Tạo lại</button>
@@ -3110,7 +3110,7 @@ function renderLibrary() {
     <div style="font-size:13.5px;color:var(--ink-2);margin:14px 0 8px;" class="num">Tài liệu Canvas (${docs.length})</div>
     ${docs.map(d => `<div class="card-item lg-card" style="display:flex;align-items:center;gap:10px;cursor:pointer;" onclick="openCanvasCode(getLib('${d.id}'),'${esc(d.title)}')"><strong style="flex:1;font-weight:500;">${esc(d.title)}</strong><button type="button" class="mini-act tap" onclick="event.stopPropagation();delLib('${d.id}')">${ICON_X}</button></div>`).join("") || `<p class="p-sub">Chưa có tài liệu</p>`}
     <div style="font-size:13.5px;color:var(--ink-2);margin:14px 0 8px;" class="num">Nội dung nghe nhìn (${med.length})</div>
-    <div class="media-grid">${med.map(m => `<div class="media-tile"><img src="${m.data}" onclick="openLightbox('${m.data}','${esc(m.title || "api-ai.png")}')" /><button type="button" class="media-del tap" onclick="delLib('${m.id}')">${ICON_X}</button></div>`).join("")}</div>`;
+    <div class="media-grid">${med.map(m => `<div class="media-tile"><img src="${m.data}" onclick="openLightbox(this.src,'${esc(m.title || "api-ai.png")}')" /><button type="button" class="media-del tap" onclick="delLib('${m.id}')">${ICON_X}</button></div>`).join("")}</div>`;
 }
 const getLib = id => S.library.find(x => x.id === id)?.data || "";
 async function delLib(id) { await dbDel("library", id); S.library = S.library.filter(x => x.id !== id); renderLibrary(); }
