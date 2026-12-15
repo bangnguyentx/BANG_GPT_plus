@@ -643,6 +643,7 @@
     });
     renderSkillStack();
 
+    const prevDraftKeyBeforeSend = "apiai_draft_" + (S.activeChatId || "new");
     const activeTeam = opts.forceSingleChat ? null : (S.activeTeamId ? S.teams.find(t => t.id === S.activeTeamId) : null);
     const activeTutor = S.activeTutorId ? S.tutors.find(t => t.id === S.activeTutorId) : null;
 
@@ -677,7 +678,16 @@
         ts: Date.now()
       });
       chat.updatedAt = Date.now();
-      if (overrideText === null && input) { input.value = ""; autoGrow(); saveCurrentDraft(); }
+      if (overrideText === null && input) {
+        input.value = "";
+        autoGrow();
+        try {
+          localStorage.removeItem("apiai_draft_new");
+          localStorage.removeItem(prevDraftKeyBeforeSend);
+          localStorage.removeItem("apiai_draft_" + chat.id);
+        } catch {}
+        saveCurrentDraft();
+      }
       S.atts = [];
       renderChips(); renderTopContextPill(); renderMessages(); renderChatsList();
       userScrollLocked = false;
@@ -737,10 +747,21 @@
         ? window.v60BuildAntiAmnesiaPayload(chat, aiMsg, fullSysPrompt, text)
         : [{ role: "system", content: fullSysPrompt }];
 
+      const bgJobId = "job-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+      aiMsg.bgJobId = bgJobId;
+      if (typeof window.v62RegisterBgJob === "function") {
+        window.v62RegisterBgJob({ jobId: bgJobId, chatId, msgId: aiMsg.id, modelLabel: aiMsg.modelLabel });
+      }
+      dbPut("chats", chat).catch(() => {});
+      apiFetch("/sync/chats", { method: "POST", body: chat }).catch(() => {});
+
       const res = await apiFetch("/ai/chat", {
         method: "POST",
         body: {
+          jobId: bgJobId,
           chatId,
+          msgId: aiMsg.id,
+          modelLabel: aiMsg.modelLabel,
           mode: activeTutor ? "tutor" : "chat",
           uiModelId: chosenUi.id,
           thinkingLevel: thinkLv,
@@ -820,7 +841,7 @@
           el.innerHTML = renderMd(aiMsg.text);
         }
         safeScrollBottomIfUnlocked(false);
-      }, 105);
+      }, 125);
 
       const ct = (res.headers.get("content-type") || "").toLowerCase();
       if (ct.includes("text/event-stream") && res.body?.getReader) {
@@ -874,6 +895,9 @@
       aiMsg.streaming = false;
       chat.updatedAt = Date.now();
       clearChatRun(chatId);
+      if (aiMsg.bgJobId && aiMsg.text && !aiMsg.text.includes("*(Đã dừng)*") && typeof window.v62MarkBgJobDone === "function") {
+        window.v62MarkBgJobDone(aiMsg.bgJobId);
+      }
       if (S.activeRuns.size === 0) bgStopTask();
       if (document.hidden && aiMsg.text) bgNotifyDone("API AI đã trả lời xong", aiMsg.text.replace(/[#*`]/g, "").slice(0, 120));
       dbPut("chats", chat).catch(() => {});
@@ -1088,6 +1112,9 @@
       aiMsg.streaming = false;
       chat.updatedAt = Date.now();
       clearChatRun(chatId);
+      if (aiMsg.bgJobId && aiMsg.text && !aiMsg.text.includes("*(Đã dừng)*") && typeof window.v62MarkBgJobDone === "function") {
+        window.v62MarkBgJobDone(aiMsg.bgJobId);
+      }
       if (S.activeRuns.size === 0) bgStopTask();
       dbPut("chats", chat).catch(() => {});
       apiFetch("/sync/chats", { method: "POST", body: chat }).catch(() => {});
@@ -1559,7 +1586,7 @@
         const imgAtts = (m.atts || []).filter(a => a.dataUrl);
         const docAtts = (m.atts || []).filter(a => a.type === "file" || a.type === "zip_archive");
         const thumbs = imgAtts.length
-          ? `<div class="v60-msg-grid ${imgAtts.length === 1 ? "cnt-1" : "cnt-multi"}">${imgAtts.map(a => `<img class="v60-msg-photo" src="${a.dataUrl}" alt="${esc(a.name || "Ảnh")}" onclick="openLightbox('${a.dataUrl}','${esc(a.name || "image.png")}')" />`).join("")}</div>`
+          ? `<div class="v60-msg-grid ${imgAtts.length === 1 ? "cnt-1" : "cnt-multi"}">${imgAtts.map(a => `<img class="v60-msg-photo" src="${a.dataUrl}" alt="${esc(a.name || "Ảnh")}" onclick="openLightbox(this.src,'${esc(a.name || "image.png")}')" />`).join("")}</div>`
           : "";
         const docs = docAtts.length
           ? `<div class="v60-msg-files">${docAtts.map(a => {
@@ -1689,7 +1716,7 @@
           <button type="button" class="btn-s tap" style="height:32px;font-size:12px;" onclick="sendRepoTaskToTeam('${esc(m.fetchedRepoUrl)}','${m.id}')">Chuyển cho Đội ngũ AI</button>
         </div>` : ""}
         ${m.citedFile ? `<span class="cite-pill">${esc(m.citedFile)}</span>` : ""}
-        ${m.genImg ? `<img class="gen-img" src="${m.genImg}" onclick="openLightbox('${m.genImg}','${esc(m.downloadName || "api-ai-image.png")}')" />
+        ${m.genImg ? `<img class="gen-img" src="${m.genImg}" onclick="openLightbox(this.src,'${esc(m.downloadName || "api-ai-image.png")}')" />
           <div class="img-act-row">
             <button type="button" class="btn-p tap" style="height:32px;font-size:12px;padding:0 12px;" onclick="saveGeneratedImageFile('${m.id}')">Lưu ${esc(m.downloadName || "ảnh.png")}</button>
             ${m.imagePrompt ? `<button type="button" class="btn-s tap" style="height:32px;font-size:12px;" onclick="S.activeTool='image';sendPrompt(decodeURIComponent('${encodeURIComponent(m.imagePrompt)}'))">Tạo lại</button>
