@@ -403,6 +403,17 @@
           <div id="repo-cost-strip" style="display:none;justify-content:center;"></div>
           <div id="skill-stack-acc" class="acc-wrap" style="display:none;"><div class="acc-inner"><div class="skill-stack-strip" id="skill-stack-strip"></div></div></div>
 
+          <div id="project-bar" class="v62-proj-bar">
+            <button type="button" id="btn-project-trigger" class="v62-proj-trigger tap" onclick="v62ToggleProjectPopover(event)">
+              <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span id="v62-proj-lbl">No Project</span>
+              <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <button type="button" id="btn-project-files" class="v62-proj-manage tap" style="display:none;" onclick="v62OpenProjectFilesModal()">Quản lý tệp</button>
+            <span id="v62-bg-job-pill" class="v62-bg-pill" style="display:none;" onclick="v62CheckBackgroundJobs(false)">Đang chạy ngầm...</span>
+            <div id="project-popover" class="popover lg-float"></div>
+          </div>
+
           <div class="composer-card">
             <div id="chips-bar" class="cx-att-strip"></div>
             <textarea id="prompt-in" rows="1" placeholder="Hỏi API AI bất cứ điều gì..." autocomplete="on" autocorrect="on" autocapitalize="sentences" spellcheck="true" inputmode="text"></textarea>
@@ -661,7 +672,7 @@
   <div id="sheet-tools" class="sheet">
     <div class="sheet-handle-area" data-drag="sheet-tools"><div class="sheet-handle"></div></div>
     <div class="sheet-body">
-      <div class="v60-top-tiles">
+      <div class="v60-top-tiles v62-4tiles">
         <button type="button" class="v60-tile tap" onclick="closeToolsSheet(); document.getElementById('in-cam').click()">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2Z"/><circle cx="12" cy="13" r="4"/></svg>
           <span>Camera</span>
@@ -670,9 +681,13 @@
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
           <span>Ảnh</span>
         </button>
+        <button type="button" class="v60-tile tap" onclick="closeToolsSheet(); document.getElementById('in-vid').click()">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="2" y="5" width="15" height="14" rx="2.5"/><path d="m17 10 5-3v10l-5-3Z"/></svg>
+          <span>Video</span>
+        </button>
         <button type="button" class="v60-tile tap" onclick="closeToolsSheet(); document.getElementById('in-doc').click()">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-          <span>Tệp</span>
+          <span>Mọi tệp</span>
         </button>
       </div>
 
@@ -836,7 +851,7 @@
 <input id="in-cam" type="file" accept="image/*" capture="environment" hidden onchange="handleImages(this.files)" />
 <input id="in-img" type="file" accept="image/*" multiple hidden onchange="handleImages(this.files)" />
 <input id="in-vid" type="file" accept="video/*" hidden onchange="handleVideo(this.files)" />
-<input id="in-doc" type="file" accept=".zip,application/zip,application/x-zip-compressed,.txt,.md,.csv,.tsv,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.htm,.css,.scss,.less,.sql,.pine,.mq5,.mq4,.yaml,.yml,.xml,.toml,.ini,.env,.sh,.bat,.java,.kt,.c,.cpp,.h,.cs,.go,.rs,.php,.rb,.swift,.dart,.vue,.svelte,.ipynb,.log,.svg,.pdf,.docx,.pptx,.xlsx,.xls" multiple hidden onchange="handleDocs(this.files)" />
+<input id="in-doc" type="file" multiple hidden onchange="handleDocs(this.files)" />
 <input id="in-skill-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,.json,.md,.txt" multiple hidden onchange="importSkillFile(this.files)" />
 <input id="in-wall" type="file" accept="image/*" hidden onchange="handleWallUpload(this.files)" />
 <input id="in-member-file" type="file" accept=".zip,application/zip,application/x-zip-compressed,.txt,.md,.csv,.tsv,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.htm,.css,.scss,.less,.sql,.pine,.mq5,.mq4,.yaml,.yml,.xml,.toml,.ini,.env,.sh,.bat,.java,.kt,.c,.cpp,.h,.cs,.go,.rs,.php,.rb,.swift,.dart,.vue,.svelte,.ipynb,.log,.svg,.pdf,.docx,.pptx,.xlsx,.xls" multiple hidden onchange="handleMemberFilePick(this.files)" />
@@ -861,10 +876,12 @@ window.__APP_META__ = {
 <script src="v38-engine.js"></script>
 <input id="in-edit-cam" type="file" accept="image/*" capture="environment" hidden onchange="v60HandleEditImages(this.files)" />
 <input id="in-edit-img" type="file" accept="image/*" multiple hidden onchange="v60HandleEditImages(this.files)" />
-<input id="in-edit-doc" type="file" accept=".zip,application/zip,application/x-zip-compressed,.txt,.md,.csv,.tsv,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.htm,.css,.scss,.sql,.pine,.mq5,.yaml,.yml,.xml,.pdf,.docx,.pptx,.xlsx,.xls" multiple hidden onchange="v60HandleEditDocs(this.files)" />
+<input id="in-edit-doc" type="file" multiple hidden onchange="v60HandleEditDocs(this.files)" />
 <input id="in-mcp-icon" type="file" accept="image/*" hidden onchange="v60HandleMcpIconUpload(this.files)" />
 <script src="v50-centrix.js"></script>
 <script src="brand-icons.js"></script>
+<input id="in-project-file" type="file" multiple hidden onchange="v62HandleProjectFiles(this.files)" />
 <script src="v60-upgrade.js"></script>
+<script src="v62-engine.js"></script>
 </body>
 </html>
