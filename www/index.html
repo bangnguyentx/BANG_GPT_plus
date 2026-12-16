@@ -34,6 +34,7 @@
     <div class="wl-cta-row">
       <button type="button" class="btn-p tap" style="height:46px;padding:0 24px;" onclick="closeWebLandingToAuth('register')">Tạo tài khoản miễn phí</button>
       <button type="button" class="btn-s tap" style="height:46px;padding:0 20px;" onclick="closeWebLandingToAuth('login')">Đăng nhập</button>
+      <button type="button" class="btn-s tap" style="height:46px;padding:0 18px;" onclick="v63OpenDownloadApp()">Tải APK Android</button>
     </div>
     <div class="wl-grid">
       <div class="wl-feat"><strong>Trò chuyện mạch dài không quên ngữ cảnh</strong><span>Tự động giữ các quyết định chốt, tên tệp và mốc chuẩn quan trọng xuyên suốt hàng chục lượt làm việc.</span></div>
@@ -881,7 +882,9 @@ window.__APP_META__ = {
 <script src="v50-centrix.js"></script>
 <script src="brand-icons.js"></script>
 <input id="in-project-file" type="file" multiple hidden onchange="v62HandleProjectFiles(this.files)" />
+<input id="in-project-dir" type="file" webkitdirectory directory multiple hidden onchange="v63HandleWebDirFallback(this.files)" />
 <script src="v60-upgrade.js"></script>
 <script src="v62-engine.js"></script>
+<script src="v63-engine.js"></script>
 </body>
 </html>
