@@ -1,4 +1,4 @@
-name: Build & Release Android APK (API AI v6.2)
+name: Build & Release Android APK (API AI v6.3)
 
 on:
   push:
@@ -56,7 +56,7 @@ jobs:
           RUN_NUM: ${{ github.run_number }}
         run: |
           mkdir -p www
-          for f in index.html app.css app.js office-studio.js skills-pack.js v36-pro.js v37-engine.js v38-engine.js v50-centrix.js brand-icons.js v60-upgrade.js v62-engine.js manifest.json sw.js logo.png logo-mark.png; do
+          for f in index.html app.css app.js office-studio.js skills-pack.js v36-pro.js v37-engine.js v38-engine.js v50-centrix.js brand-icons.js v60-upgrade.js v62-engine.js v63-engine.js manifest.json sw.js logo.png logo-mark.png; do
             if [ -f "$f" ] && [ ! -f "www/$f" ]; then
               cp "$f" "www/$f"
             fi
@@ -485,6 +485,239 @@ jobs:
                       call.reject("Cannot open external auth: " + ex.getMessage());
                   }
               }
+              @PluginMethod
+              public void hasStoragePermission(PluginCall call) {
+                  boolean granted = false;
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                      granted = android.os.Environment.isExternalStorageManager();
+                  } else {
+                      granted = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+                  }
+                  JSObject ret = new JSObject();
+                  ret.put("granted", granted);
+                  ret.put("rootPath", android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void requestStoragePermission(PluginCall call) {
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          if (!android.os.Environment.isExternalStorageManager()) {
+                              try {
+                                  Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                                  intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  getContext().startActivity(intent);
+                              } catch (Exception ex1) {
+                                  Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                  getContext().startActivity(intent);
+                              }
+                          }
+                      } else {
+                          ActivityCompat.requestPermissions(getActivity(), new String[]{
+                              Manifest.permission.READ_EXTERNAL_STORAGE,
+                              Manifest.permission.WRITE_EXTERNAL_STORAGE
+                          }, 3309);
+                      }
+                      call.resolve();
+                  } catch (Exception ex) {
+                      call.reject("Permission error: " + ex.getMessage());
+                  }
+              }
+
+              @PluginMethod
+              public void listDirectory(PluginCall call) {
+                  try {
+                      String reqPath = call.getString("path", "/storage/emulated/0");
+                      if (reqPath == null || reqPath.trim().isEmpty()) {
+                          reqPath = android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
+                      }
+                      File dir = new File(reqPath);
+                      if (!dir.exists() || !dir.isDirectory()) {
+                          call.reject("Không tìm thấy thư mục: " + reqPath);
+                          return;
+                      }
+                      File[] list = dir.listFiles();
+                      com.getcapacitor.JSArray arr = new com.getcapacitor.JSArray();
+                      if (list != null) {
+                          java.util.Arrays.sort(list, (a, b) -> {
+                              if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                              return a.getName().compareToIgnoreCase(b.getName());
+                          });
+                          int cap = Math.min(list.length, 350);
+                          for (int i = 0; i < cap; i++) {
+                              File f = list[i];
+                              JSObject o = new JSObject();
+                              o.put("name", f.getName());
+                              o.put("path", f.getAbsolutePath());
+                              o.put("isDir", f.isDirectory());
+                              o.put("size", f.isDirectory() ? 0 : f.length());
+                              o.put("mtime", f.lastModified());
+                              arr.put(o);
+                          }
+                      }
+                      JSObject ret = new JSObject();
+                      ret.put("path", dir.getAbsolutePath());
+                      ret.put("parent", dir.getParent() != null ? dir.getParent() : "");
+                      ret.put("items", arr);
+                      call.resolve(ret);
+                  } catch (Exception ex) {
+                      call.reject("Lỗi duyệt thư mục: " + ex.getMessage());
+                  }
+              }
+
+              @PluginMethod
+              public void readFileSlice(PluginCall call) {
+                  try {
+                      String filePath = call.getString("path", "");
+                      long offset = call.getInt("offset", 0);
+                      int maxBytes = Math.min(Math.max(1024, call.getInt("maxBytes", 65536)), 524288);
+                      boolean asBase64 = Boolean.TRUE.equals(call.getBoolean("asBase64", false));
+                      File f = new File(filePath);
+                      if (!f.exists() || !f.isFile()) {
+                          call.reject("Tệp không tồn tại: " + filePath);
+                          return;
+                      }
+                      long totalLen = f.length();
+                      if (offset < 0) offset = Math.max(0, totalLen + offset);
+                      int toRead = (int) Math.min(maxBytes, Math.max(0, totalLen - offset));
+                      byte[] buf = new byte[toRead];
+                      try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                          raf.seek(offset);
+                          raf.readFully(buf);
+                      }
+                      JSObject ret = new JSObject();
+                      ret.put("size", totalLen);
+                      ret.put("bytesRead", toRead);
+                      if (asBase64) {
+                          ret.put("base64", android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP));
+                      } else {
+                          ret.put("text", new String(buf, java.nio.charset.StandardCharsets.UTF_8));
+                      }
+                      call.resolve(ret);
+                  } catch (Exception ex) {
+                      call.reject("Lỗi đọc tệp: " + ex.getMessage());
+                  }
+              }
+
+              @PluginMethod
+              public void writeProjectFile(PluginCall call) {
+                  try {
+                      String rootPath = call.getString("rootPath", "");
+                      String relPath = call.getString("relPath", "");
+                      String content = call.getString("content", "");
+                      if (rootPath == null || rootPath.trim().isEmpty() || relPath == null || relPath.trim().isEmpty()) {
+                          call.reject("Thiếu đường dẫn thư mục gốc hoặc tệp đích.");
+                          return;
+                      }
+                      String cleanRel = relPath.replace("\\", "/").replaceAll("^/+", "");
+                      if (cleanRel.contains("..")) {
+                          call.reject("Bị chặn bảo mật: đường dẫn không hợp lệ (..)");
+                          return;
+                      }
+                      File rootDir = new File(rootPath).getCanonicalFile();
+                      File target = new File(rootDir, cleanRel).getCanonicalFile();
+                      String rootPrefix = rootDir.getPath().endsWith(File.separator) ? rootDir.getPath() : (rootDir.getPath() + File.separator);
+                      if (!target.getPath().startsWith(rootPrefix)) {
+                          call.reject("Bị chặn Sandbox: không được ghi ra ngoài thư mục Project.");
+                          return;
+                      }
+                      File parent = target.getParentFile();
+                      if (parent != null && !parent.exists()) parent.mkdirs();
+                      try (FileOutputStream fos = new FileOutputStream(target, false)) {
+                          fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                      }
+                      JSObject ret = new JSObject();
+                      ret.put("ok", true);
+                      ret.put("path", target.getAbsolutePath());
+                      ret.put("size", target.length());
+                      call.resolve(ret);
+                  } catch (Exception ex) {
+                      call.reject("Lỗi ghi tệp: " + ex.getMessage());
+                  }
+              }
+
+              @PluginMethod
+              public void grepDirectory(PluginCall call) {
+                  try {
+                      String rootPath = call.getString("rootPath", "");
+                      String query = call.getString("query", "");
+                      int maxMatches = Math.min(Math.max(5, call.getInt("maxMatches", 30)), 80);
+                      int maxFiles = Math.min(Math.max(20, call.getInt("maxFiles", 350)), 800);
+                      if (rootPath == null || rootPath.isEmpty() || query == null || query.trim().length() < 2) {
+                          JSObject empty = new JSObject();
+                          empty.put("matches", new com.getcapacitor.JSArray());
+                          empty.put("scannedFiles", 0);
+                          call.resolve(empty);
+                          return;
+                      }
+                      String qLow = query.trim().toLowerCase();
+                      String[] tokens = qLow.split("\\s+");
+                      File root = new File(rootPath);
+                      String rootCanon = root.getCanonicalPath();
+                      com.getcapacitor.JSArray matches = new com.getcapacitor.JSArray();
+                      java.util.ArrayDeque<File> q = new java.util.ArrayDeque<>();
+                      q.add(root);
+                      int scanned = 0;
+
+                      while (!q.isEmpty() && scanned < maxFiles && matches.length() < maxMatches) {
+                          File cur = q.poll();
+                          if (cur == null) continue;
+                          File[] kids = cur.listFiles();
+                          if (kids == null) continue;
+                          for (File f : kids) {
+                              if (scanned >= maxFiles || matches.length() >= maxMatches) break;
+                              String nm = f.getName();
+                              if (f.isDirectory()) {
+                                  if (!nm.equals(".git") && !nm.equals("node_modules") && !nm.equals("build") && !nm.equals("dist") && !nm.equals(".gradle")) {
+                                      q.add(f);
+                                  }
+                                  continue;
+                              }
+                              if (f.length() <= 0 || f.length() > 524288) continue;
+                              String nl = nm.toLowerCase();
+                              if (!(nl.endsWith(".js") || nl.endsWith(".ts") || nl.endsWith(".tsx") || nl.endsWith(".jsx") || nl.endsWith(".py") || nl.endsWith(".java") || nl.endsWith(".kt") || nl.endsWith(".html") || nl.endsWith(".css") || nl.endsWith(".json") || nl.endsWith(".xml") || nl.endsWith(".md") || nl.endsWith(".txt") || nl.endsWith(".sql") || nl.endsWith(".yml") || nl.endsWith(".yaml") || nl.endsWith(".gradle") || nl.endsWith(".smali") || nl.endsWith(".c") || nl.endsWith(".cpp") || nl.endsWith(".h") || nl.endsWith(".cs") || nl.endsWith(".pine") || nl.endsWith(".mq5") || nl.endsWith(".sh"))) {
+                                  continue;
+                              }
+                              scanned++;
+                              String rel = f.getCanonicalPath().replace(rootCanon, "").replace("\\", "/").replaceAll("^/+", "");
+                              try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f))) {
+                                  String line;
+                                  int ln = 0;
+                                  int fileHits = 0;
+                                  while ((line = br.readLine()) != null && fileHits < 3 && matches.length() < maxMatches) {
+                                      ln++;
+                                      String ll = line.toLowerCase();
+                                      boolean hit = ll.contains(qLow);
+                                      if (!hit && tokens.length > 1) {
+                                          int matchedToks = 0;
+                                          for (String tk : tokens) {
+                                              if (tk.length() >= 3 && ll.contains(tk)) matchedToks++;
+                                          }
+                                          hit = matchedToks >= Math.min(2, tokens.length);
+                                      }
+                                      if (hit) {
+                                          JSObject mObj = new JSObject();
+                                          mObj.put("relPath", rel);
+                                          mObj.put("line", ln);
+                                          mObj.put("snippet", line.trim().length() > 180 ? line.trim().substring(0, 180) : line.trim());
+                                          matches.put(mObj);
+                                          fileHits++;
+                                      }
+                                  }
+                              } catch (Exception ignored) {}
+                          }
+                      }
+                      JSObject ret = new JSObject();
+                      ret.put("matches", matches);
+                      ret.put("scannedFiles", scanned);
+                      call.resolve(ret);
+                  } catch (Exception ex) {
+                      call.reject("Lỗi tìm kiếm Grep: " + ex.getMessage());
+                  }
+              }
           }
           `;
           fs.writeFileSync(path.join(pkgDir, "ApiAiBackgroundPlugin.java"), pluginJava);
@@ -618,7 +851,10 @@ jobs:
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
             "android.permission.POST_NOTIFICATIONS",
-            "android.permission.SCHEDULE_EXACT_ALARM"
+            "android.permission.SCHEDULE_EXACT_ALARM",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+            "android.permission.MANAGE_EXTERNAL_STORAGE"
           ];
           for (const p of perms) {
             if (!xml.includes(p)) {
@@ -626,7 +862,7 @@ jobs:
             }
           }
           if (!xml.includes("usesCleartextTraffic")) {
-            xml = xml.replace("<application", `<application android:usesCleartextTraffic="true"`);
+            xml = xml.replace("<application", `<application android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true"`);
           }
           if (!xml.includes('android:scheme="apiai"')) {
             xml = xml.replace(
