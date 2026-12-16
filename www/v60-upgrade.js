@@ -1399,7 +1399,7 @@
       method: "POST",
       body: {
         digestMode: "rolling_state",
-        readerModelId: "gpt-6-luna",
+        readerModelId: S.cfg?.economyFileFilter ? "gpt-6-luna" : (S.cfg?.selectedModel || "gpt-6.2-sol"),
         instruction: "Cập nhật 5 mỏ neo bất biến cho cuộc trò chuyện dài này.",
         content: payloadText.slice(0, 24000)
       }
@@ -1459,7 +1459,7 @@
       method: "POST",
       body: {
         digestMode: "rolling_state",
-        readerModelId: "gpt-6-luna",
+        readerModelId: S.cfg?.economyFileFilter ? "gpt-6-luna" : (S.cfg?.selectedModel || "gpt-6.2-sol"),
         instruction: "Tổng hợp toàn bộ hội thoại sau thành 5 mỏ neo bất biến.",
         content: msgs.map(m => `${m.role === "user" ? "U" : "A"}: ${m.text.slice(0, 1200)}`).join("\n\n").slice(0, 24000)
       }
