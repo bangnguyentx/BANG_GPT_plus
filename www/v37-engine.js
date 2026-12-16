@@ -672,9 +672,23 @@
       sentAtts = [...S.atts];
       persistAttachmentsToChatWorkspace(chat, sentAtts);
       const autoDetectNewKnowledge = activeTutor && detectNewClassKnowledge(text);
+      const previewModelObj = S.models.find(m => m.id === (opts.forceModelId || S.cfg.selectedModel)) || S.models.find(x => x.allowed) || S.models[0];
+      const v63Proj = typeof window.v63GetActiveProject === "function" ? window.v63GetActiveProject() : null;
+      const v63ImgCnt = sentAtts.filter(a => a.dataUrl).length;
+      const v63FileAtts = sentAtts.filter(a => a.type === "file" || a.type === "zip_archive");
+      const v63Bytes = v63FileAtts.reduce((acc, f) => acc + Number(f.size || (f.text ? f.text.length : 0)), 0);
       chat.messages.push({
         id: "m-" + Date.now(), role: "user", text, atts: sentAtts,
         suggestSaveTutorId: autoDetectNewKnowledge ? activeTutor.id : null,
+        verifiedDelivery: (v63ImgCnt || v63FileAtts.length || v63Proj) ? {
+          imgCount: v63ImgCnt,
+          fileCount: v63FileAtts.length,
+          bytes: v63Bytes,
+          projectName: v63Proj ? v63Proj.name : "",
+          projectPath: v63Proj ? (v63Proj.localPath || "") : "",
+          modelName: previewModelObj?.short || previewModelObj?.title || "API AI",
+          directMode: !S.cfg.economyFileFilter
+        } : null,
         ts: Date.now()
       });
       chat.updatedAt = Date.now();
@@ -721,7 +735,12 @@
       digestedRepoText = await digestActiveReposForQuery(activeRepoSkills, text, chosenUi);
     }
 
+    let localProjectExtra = "";
+    if (typeof window.v63PrepareLocalProjectContext === "function") {
+      try { localProjectExtra = await window.v63PrepareLocalProjectContext(text); } catch {}
+    }
     const sysPrompt = (opts.customSysPrefix ? `${opts.customSysPrefix}\n\n` : "")
+      + (localProjectExtra ? `${localProjectExtra}\n\n` : "")
       + buildSystemPrompt(chat, text, sentAtts.some(a => a.dataUrl), opts.handoffSummary || "", digestedRepoText, tutorExtraSys);
 
     const thinkLv = S.cfg.thinkingLevel || "high";
@@ -903,6 +922,9 @@
       dbPut("chats", chat).catch(() => {});
       apiFetch("/sync/chats", { method: "POST", body: chat }).catch(() => {});
       syncAccountUI();
+      if (typeof window.v63ProcessAiFilePatches === "function" && aiMsg.text) {
+        await window.v63ProcessAiFilePatches(chat, aiMsg).catch(() => {});
+      }
       if (typeof window.v60MaybeUpdateRollingMemory === "function" && aiMsg.text && !aiMsg.text.startsWith("**Thông báo:**")) {
         window.v60MaybeUpdateRollingMemory(chat);
       }
@@ -1119,6 +1141,9 @@
       dbPut("chats", chat).catch(() => {});
       apiFetch("/sync/chats", { method: "POST", body: chat }).catch(() => {});
       syncAccountUI();
+      if (typeof window.v63ProcessAiFilePatches === "function" && aiMsg.text) {
+        await window.v63ProcessAiFilePatches(chat, aiMsg).catch(() => {});
+      }
       if (typeof window.v60MaybeUpdateRollingMemory === "function" && aiMsg.text && !aiMsg.text.startsWith("**Thông báo:**")) {
         window.v60MaybeUpdateRollingMemory(chat);
       }
@@ -1601,7 +1626,15 @@
             <button type="button" class="btn-p tap" style="height:28px;padding:0 10px;font-size:11.5px;" onclick="saveMessageToTutorNotes('${m.suggestSaveTutorId}','${m.id}')">Lưu ngay</button>
             <button type="button" class="mini-act tap" onclick="dismissTutorSuggest('${m.id}')">${ICON_X}</button>
           </div></div>` : "";
-        return `<div class="msg-row user" data-msg-id="${m.id}">${thumbs}${docs}${m.text ? `<div class="user-bubble lg-card">${esc(m.text)}</div>` : ""}${!window.getCurrentChatRun() ? `<div class="user-msg-acts"><button type="button" class="mini-act tap ${m.goodCheckpoint ? "pinned" : ""}" onclick="toggleMessageBookmark('${m.id}')" title="Ghim làm Mốc chuẩn (Anti-Amnesia)"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1Z"/></svg></button><button type="button" class="mini-act tap" onclick="editUserMessage('${m.id}')" aria-label="Sửa tin nhắn">${ICON_EDIT}</button></div>` : ""}${saveBar}</div>`;
+        const vd = m.verifiedDelivery;
+        const vdParts = [];
+        if (vd?.imgCount) vdParts.push(`${vd.imgCount} ảnh`);
+        if (vd?.fileCount) vdParts.push(`${vd.fileCount} tệp${vd.bytes ? ` (${vd.bytes >= 1048576 ? (vd.bytes/1048576).toFixed(1)+" MB" : Math.max(1, Math.round(vd.bytes/1024))+" KB"})` : ""}`);
+        if (vd?.projectName) vdParts.push(`Project ${vd.projectName}`);
+        const vdHtml = (vd && vdParts.length)
+          ? `<div class="v63-verify-pill">✓ Gửi ${vd.directMode !== false ? "nguyên vẹn" : "chế độ tiết kiệm"}: ${esc(vdParts.join(" + "))} → <b>${esc(vd.modelName)}</b></div>`
+          : "";
+        return `<div class="msg-row user" data-msg-id="${m.id}">${thumbs}${docs}${m.text ? `<div class="user-bubble lg-card">${esc(m.text)}</div>` : ""}${vdHtml}${!window.getCurrentChatRun() ? `<div class="user-msg-acts"><button type="button" class="mini-act tap ${m.goodCheckpoint ? "pinned" : ""}" onclick="toggleMessageBookmark('${m.id}')" title="Ghim làm Mốc chuẩn (Anti-Amnesia)"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1Z"/></svg></button><button type="button" class="mini-act tap" onclick="editUserMessage('${m.id}')" aria-label="Sửa tin nhắn">${ICON_EDIT}</button></div>` : ""}${saveBar}</div>`;
       }
       if (m.compare && typeof window.renderCompareMessageCard === "function") {
         return window.renderCompareMessageCard(m);
@@ -1709,7 +1742,7 @@
           ${(S.user?.role === "admin" && m.slot) ? `<span class="meta-pill nowrap-pill">${esc(m.slot)}</span>` : ""}
         </div>
         ${renderToolStepsBlock(m)}
-        ${thinkBlock}${wavy}<div class="md ${m.streaming ? "streaming-live" : ""}" id="md-${m.id}">${m.text ? renderMd(m.text) : ""}</div>
+        ${thinkBlock}${wavy}<div class="md ${m.streaming ? "streaming-live" : ""}" id="md-${m.id}">${m.text ? renderMd(m.text) : ""}</div>${(Array.isArray(m.filePatches) && m.filePatches.length && typeof window.v63RenderFilePatchesHtml === "function") ? window.v63RenderFilePatchesHtml(m) : ""}
         ${renderSourcesStrip(m.sources)}
         ${(!m.streaming && m.fetchedRepoUrl) ? `<div class="img-act-row">
           <button type="button" class="btn-blue tap" style="height:32px;font-size:12px;" onclick="quickImportRepoFromLink('${esc(m.fetchedRepoUrl)}')">Lưu Repo vào Skills</button>
