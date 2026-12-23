@@ -14,6 +14,7 @@
     { cmd: "/rewind", group: "Phổ biến", popular: true, instant: true, desc: "Quay ngược mốc thời gian (ưu tiên các mốc ✓ Mốc tốt)" },
 
     // Group: Code & Kiểm soát
+    { cmd: "/teamwork", group: "Code & Kiểm soát", popular: true, instant: false, desc: "Chia gói tệp song song 4 pha · Khóa ranh giới tệp · Tự kiểm chéo & Hoàn tác .bak" },
     { cmd: "/init", group: "Code & Kiểm soát", popular: false, instant: true, desc: "Quét tệp/ảnh/chat hiện tại để tạo hồ sơ dự án boi-canh.md" },
     { cmd: "/simplify", group: "Code & Kiểm soát", popular: false, instant: true, desc: "Tối ưu & rút gọn đoạn code gần nhất giữ nguyên 100% logic" },
     { cmd: "/compare", group: "Code & Kiểm soát", popular: false, instant: true, desc: "So sánh 2 Model chạy song song (Arena Mode)" },
@@ -67,7 +68,7 @@
 
     if (!q && !v36SlashShowAll) {
       html += `<div style="padding:4px 8px 2px;display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:11.5px;color:var(--ink-3);">Đang hiện 5 lệnh hay dùng · gõ thêm chữ để lọc</span>
+        <span style="font-size:11.5px;color:var(--ink-3);">Đang hiện lệnh hay dùng · gõ thêm chữ để lọc</span>
         <button type="button" class="btn-s tap" style="height:28px;padding:0 10px;font-size:11.5px;" onclick="event.stopPropagation();window.expandAllSlashCommands()">Xem tất cả (${V36_SLASH_COMMANDS.length})</button>
       </div>`;
     }
@@ -88,6 +89,12 @@
       ta.value = "/compact ";
       autoGrow(); updateOrbButton(); ta.focus();
       showToast("Bấm Gửi để nén ngay, hoặc gõ thêm điều cần giữ lại sau /compact");
+      return;
+    }
+    if (cmd === "/teamwork") {
+      ta.value = "/teamwork ";
+      autoGrow(); updateOrbButton(); ta.focus();
+      showToast("Nhập yêu cầu dự án sau /teamwork rồi bấm Gửi");
       return;
     }
     if (instant) {
@@ -114,6 +121,11 @@
       if (clearInput && input) { input.value = ""; autoGrow(); updateOrbButton(); saveCurrentDraft(); }
     };
 
+    if (cmd === "/teamwork") {
+      clearBox();
+      if (typeof window.v64RunTeamworkPipeline === "function") await window.v64RunTeamworkPipeline(rest);
+      return { handled: true };
+    }
     if (cmd === "/meo") { clearBox(); openSlashGuideModal(); return { handled: true }; }
     if (cmd === "/new") { clearBox(); startNewChat(); showToast("Đã mở phiên trò chuyện mới", "ok"); return { handled: true }; }
     if (cmd === "/compact") { clearBox(); await runLosslessCompactSession(rest); return { handled: true }; }
@@ -347,7 +359,7 @@
         method: "POST",
         body: {
           digestMode: "merge_context",
-          readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+          readerModelId: typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol"),
           instruction: "Khởi tạo file boi-canh.md chuẩn mực cho dự án này gồm: Mục tiêu, Kiến trúc/File chính, Quy ước kỹ thuật, Thông số cố định và Việc cần làm tiếp.",
           content: sources.join("\n\n").slice(0, 24000)
         }
@@ -1325,7 +1337,7 @@ Hãy rà lại đoạn code \`${codeObj.lang}\` dưới đây: gom chỗ trùng 
         method: "POST",
         body: {
           digestMode: "merge_context",
-          readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+          readerModelId: typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol"),
           instruction: "Hợp nhất toàn bộ các ghi chú rời rạc này thành ĐÚNG 1 file boi-canh.md duy nhất, ưu tiên dữ liệu mới hơn nếu có mâu thuẫn và loại bỏ thông tin trùng lặp.",
           content: combined.slice(0, 26000)
         }
@@ -1884,7 +1896,7 @@ Hãy rà lại đoạn code \`${codeObj.lang}\` dưới đây: gom chỗ trùng 
     if (window.OfficeStudio?.deliverBinaryFile) {
       await window.OfficeStudio.deliverBinaryFile(blob, `${title || "apiai-canvas"}.html`, "text/html", "open");
     } else {
-      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `${title || "apiai-canvas"}.html`; a.click();
+      const a = document.createElement("a"); const objUrl = URL.createObjectURL(blob); a.href = objUrl; a.download = `${title || "apiai-canvas"}.html`; a.click(); setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
     }
   };
 
@@ -2049,7 +2061,7 @@ Hãy rà lại đoạn code \`${codeObj.lang}\` dưới đây: gom chỗ trùng 
     if (window.OfficeStudio?.deliverBinaryFile) {
       await window.OfficeStudio.deliverBinaryFile(blob, fileName, "application/json", "save");
     } else {
-      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = fileName; a.click();
+      const a = document.createElement("a"); const objUrl = URL.createObjectURL(blob); a.href = objUrl; a.download = fileName; a.click(); setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
     }
     closeModal();
   };

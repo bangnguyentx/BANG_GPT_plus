@@ -170,7 +170,7 @@
         <img class="brand-mark" src="logo-mark.png" alt="API AI" width="36" height="36" />
       </div>
       <h2 class="gate-title">Tạo mật khẩu mới</h2>
-      <p class="gate-sub">Bạn đang đăng nhập bằng mật khẩu tạm do Quản trị viên cấp. Vui lòng đặt mật khẩu riêng mới để tiếp tục sử dụng API AI.</p>
+      <p class="gate-sub">Bạn đang đăng nhập bằng mật khẩu tạm thời. Vui lòng đặt mật khẩu riêng mới để tiếp tục sử dụng API AI.</p>
     </div>
     <div>
       <label class="f-lbl" for="fp-new1">Mật khẩu mới (tối thiểu 6 ký tự)</label>
@@ -332,6 +332,10 @@
       <div id="thinking-opts"></div>
     </div>
 
+    <div id="boost-popover" class="popover lg-float" role="menu" aria-label="Tăng cường xử lý Boost">
+      <div id="boost-opts"></div>
+    </div>
+
     <div id="chat-more-popover" class="popover lg-float">
       <button type="button" class="nav-row tap-soft" onclick="closePopovers(); openCanvasEmpty()">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
@@ -411,6 +415,10 @@
               <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
             </button>
             <button type="button" id="btn-project-files" class="v62-proj-manage tap" style="display:none;" onclick="v62OpenProjectFilesModal()">Quản lý tệp</button>
+            <button type="button" id="btn-teamwork-pill" class="v64-tw-btn-pill tap" onclick="v64ToggleTeamworkMode()" title="Bật/tắt chế độ /teamwork chia tệp song song có khóa ranh giới">
+              <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20a6 6 0 0 1 12 0M15 20a4.5 4.5 0 0 1 6 0"/></svg>
+              <span>Teamwork</span>
+            </button>
             <span id="v62-bg-job-pill" class="v62-bg-pill" style="display:none;" onclick="v62CheckBackgroundJobs(false)">Đang chạy ngầm...</span>
             <div id="project-popover" class="popover lg-float"></div>
           </div>
@@ -418,17 +426,31 @@
           <div class="composer-card">
             <div id="chips-bar" class="cx-att-strip"></div>
             <textarea id="prompt-in" rows="1" placeholder="Hỏi API AI bất cứ điều gì..." autocomplete="on" autocorrect="on" autocapitalize="sentences" spellcheck="true" inputmode="text"></textarea>
-            <div class="composer-bar-bottom">
+            <div class="composer-bar-bottom v64-bar">
               <div class="composer-bar-l">
                 <button type="button" id="btn-plus" class="cx-comp-btn icon-only plus-btn tap" onclick="openToolsSheet()" aria-label="Đính kèm và công cụ">
                   <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
                 </button>
-              </div>
-              <div class="composer-bar-r">
-                <button type="button" id="btn-model-trigger" class="cx-comp-btn model-btn tap" onclick="v60HandleModelBtnClick(event)" title="Bấm chọn model · Nhấn giữ đổi nhanh 2 model hay dùng">
+                <button type="button" id="btn-model-trigger" class="cx-comp-btn model-btn v64-model-pill tap" onclick="v60HandleModelBtnClick(event)" title="Chọn 1 hoặc 2 model song song · Nhấn giữ đổi nhanh">
+                  <span id="v64-model-icons" class="v64-brand-stack" aria-hidden="true"></span>
                   <span id="top-model-text">GPT 6.2 Sol</span>
                   <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                 </button>
+              </div>
+              <div class="v64-effort-cluster">
+                <div id="v64-effort-track" class="v64-effort-track" role="slider" tabindex="0" aria-label="Mức tư duy Effort" aria-valuemin="0" aria-valuemax="100" aria-valuenow="58" aria-valuetext="High">
+                  <div id="v64-effort-static-fill" class="v64-effort-static-fill" style="width:58%;"></div>
+                  <canvas id="v64-effort-canvas" class="v64-effort-canvas"></canvas>
+                  <div class="v64-effort-overlay">
+                    <span class="v64-effort-title">Effort</span>
+                    <span id="v64-effort-level" class="v64-effort-level">High</span>
+                  </div>
+                </div>
+                <button type="button" id="btn-boost-trigger" class="v64-boost-btn tap" onclick="v64ToggleBoostPopover(event)" aria-label="Chế độ Boost" title="Tăng cường suy luận (1x / 1.5x / 2x)">
+                  <span id="v64-boost-lbl">» 1x</span>
+                </button>
+              </div>
+              <div class="composer-bar-r">
                 <button type="button" id="btn-mic" class="mic-btn tap" onclick="toggleVoiceDictate()" aria-label="Nhập giọng nói">
                   <svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
                 </button>
@@ -452,7 +474,7 @@
             <button type="button" class="cx-back-circle tap" onclick="switchView('chat')" aria-label="Quay lại"><svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
             <div style="min-width:0;">
               <h2 class="cx-page-title" style="margin:0;">Quản trị Admin</h2>
-              <div style="font-size:12px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Hệ thống · Key · Thanh toán · <span id="admin-worker-ver" class="num">v6.0</span></div>
+              <div style="font-size:12px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Hệ thống · Key · Thanh toán · <span id="admin-worker-ver" class="num">v6.4</span></div>
             </div>
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0;">
@@ -713,6 +735,11 @@
           <span class="v60-sr-txt"><strong>Tùy chọn chat</strong><span id="v60-sheet-perm-sub">Quyền công cụ &amp; Trí nhớ mạch dài</span></span>
           <span class="v60-sr-chev">›</span>
         </button>
+        <button type="button" class="v60-sheet-row tap-soft" onclick="closeToolsSheet(); v64ToggleTeamworkMode()">
+          <span class="v60-sr-ico"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20a6 6 0 0 1 12 0M15 20a4.5 4.5 0 0 1 6 0"/></svg></span>
+          <span class="v60-sr-txt"><strong>Chế độ Teamwork (/teamwork)</strong><span id="v64-sheet-tw-sub">Chia tệp song song · Khóa ranh giới · Tự kiểm chéo</span></span>
+          <span class="v60-sr-chev">›</span>
+        </button>
         <div class="v60-sheet-row" onclick="v60ToggleDeepThinkSwitch()" style="cursor:pointer;">
           <span class="v60-sr-ico"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z"/><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z"/></svg></span>
           <span class="v60-sr-txt"><strong>Suy nghĩ kỹ hơn</strong><span>Dùng mức suy luận cao nhất cho lượt này</span></span>
@@ -864,9 +891,50 @@
 window.__APP_META__ = {
   verCode: Number("__APP_VERSION_CODE__") || 20,
   verName: "__APP_VERSION_NAME__".startsWith("__") ? "2.0.20" : "__APP_VERSION_NAME__",
-  repo: "__GITHUB_REPO__".startsWith("__") ? "bangnguyentx/BANG_GPT" : "__GITHUB_REPO__",
+  repo: "__GITHUB_REPO__".startsWith("__") ? "bangnguyentx/BANG_GPT_plus" : "__GITHUB_REPO__",
   workerUrl: "__DEFAULT_WORKER_URL__".startsWith("__") ? "" : "__DEFAULT_WORKER_URL__"
 };
+// Capture ?auth_code= / ?reset_token= immediately BEFORE boot() to prevent #web-landing hijack
+(function earlyAuthCapture() {
+  try {
+    var sp = new URLSearchParams(window.location.search || "");
+    var authCode = sp.get("auth_code") || "";
+    var authToken = sp.get("auth_token") || "";
+    var resetTok = sp.get("reset_token") || "";
+    if (authCode || authToken || resetTok) {
+      window.__SKIP_WEB_LANDING__ = true;
+      if (authCode) {
+        window.__V64_PENDING_AUTH_CODE__ = authCode;
+        window.__V64_PENDING_AUTH_NEW__ = sp.get("isNew") === "1";
+      }
+      if (resetTok) {
+        window.__V64_PENDING_RESET_TOKEN__ = resetTok;
+        window.__V64_PENDING_RESET_EMAIL__ = sp.get("email") || "";
+      }
+    }
+  } catch (e) {}
+  // Self-healing CSS watchdog (recovers automatically if stale SW ever cached HTML over app.css)
+  window.addEventListener("load", function () {
+    try {
+      var bgVal = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+      if (!bgVal && !sessionStorage.getItem("apiai_css_healed")) {
+        sessionStorage.setItem("apiai_css_healed", "1");
+        var tasks = [];
+        if ("serviceWorker" in navigator) {
+          tasks.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+            return Promise.all(rs.map(function (r) { return r.unregister(); }));
+          }));
+        }
+        if ("caches" in window) {
+          tasks.push(caches.keys().then(function (ks) {
+            return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+          }));
+        }
+        Promise.all(tasks).finally(function () { window.location.reload(); });
+      }
+    } catch (e) {}
+  });
+})();
 </script>
 <script src="skills-pack.js"></script>
 <script src="office-studio.js"></script>
@@ -886,5 +954,6 @@ window.__APP_META__ = {
 <script src="v60-upgrade.js"></script>
 <script src="v62-engine.js"></script>
 <script src="v63-engine.js"></script>
+<script src="v64-engine.js"></script>
 </body>
 </html>

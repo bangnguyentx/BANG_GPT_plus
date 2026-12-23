@@ -640,13 +640,16 @@
   };
 
   window.v62CheckBackgroundJobs = async function (silent = true) {
-    if (!S.cfg?.token || !navigator.onLine) return;
+    const clearPoll = () => {
+      if (V62.bgPollTimer) { clearInterval(V62.bgPollTimer); V62.bgPollTimer = null; }
+    };
+    if (!S.cfg?.token || !navigator.onLine) { clearPoll(); return; }
     try {
       const r = await apiFetch("/ai/jobs/recent");
-      if (!r.ok) return;
+      if (!r.ok) { clearPoll(); return; }
       const d = await r.json();
       const serverJobs = d.jobs || [];
-      if (!serverJobs.length) return;
+      if (!serverJobs.length) { clearPoll(); writePendingBgJobs([]); return; }
 
       const localJobs = readPendingBgJobs();
       let mergedCount = 0;

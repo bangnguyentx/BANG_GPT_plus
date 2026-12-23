@@ -2170,14 +2170,15 @@ Trả về DUY NHẤT 1 khối JSON:
       const { text, pages } = await window.extractRealFileText(f);
       let finalTxt = text;
       let digested = false;
-      // Only auto-digest huge single non-code PDF/doc files (> 18,000 chars) when not in multi-file code mode
-      if (text.length > 18000 && arr.length === 1 && !ZIP_TEXT_EXT_RE.test(name) && S.user?.licenseActive) {
-        showToast(`Đang lọc gọn ${name}${pages ? ` (${pages} trang)` : ""} bằng ${S.cfg.repoReaderModel || "GPT 6.2 Sol"}...`);
+      // Part 5 #9 (2B): Only auto-digest huge single non-code PDF/doc files when economyFileFilter is explicitly ON!
+      if (S.cfg?.economyFileFilter && text.length > 18000 && arr.length === 1 && !ZIP_TEXT_EXT_RE.test(name) && S.user?.licenseActive) {
+        const readerId = typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol");
+        showToast(`Đang lọc gọn ${name}${pages ? ` (${pages} trang)` : ""} ở chế độ Tiết kiệm...`);
         try {
           const r = await apiFetch("/ai/digest", {
             method: "POST",
             body: {
-              readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+              readerModelId: readerId,
               instruction: `Trích xuất đầy đủ ý chính, số liệu, câu hỏi/đề bài và cấu trúc từ tài liệu "${name}".`,
               content: text.slice(0, 28000)
             }
@@ -2407,10 +2408,11 @@ Trả về DUY NHẤT 1 khối JSON:
     const sample = `CÂY THƯ MỤC:\n${att.treeText || buildArchiveDirectoryTree(files)}\n\nMẪU NỘI DUNG:\n` +
       files.slice(0, 12).map(f => `--- ${f.path} ---\n${(f.content || "").slice(0, 1800)}`).join("\n\n");
     try {
+      const readerId = typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol");
       const r = await apiFetch("/ai/digest", {
         method: "POST",
         body: {
-          readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+          readerModelId: readerId,
           instruction: "Tóm tắt tổng quan kiến trúc dự án/bộ tài liệu trong file ZIP này: mục đích, vai trò từng file quan trọng và các điểm cần lưu ý.",
           content: sample.slice(0, 26000)
         }

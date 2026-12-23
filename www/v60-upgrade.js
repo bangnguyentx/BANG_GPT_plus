@@ -1528,7 +1528,7 @@
         <div class="card-item">
           <strong style="font-size:15px;display:block;margin-bottom:6px;">Google OAuth APK &amp; Email Quên mật khẩu (Gmail GAS / Resend / Brevo)</strong>
           <label class="f-lbl">Google OAuth Client Secret (Bắt buộc cho Google trên Android APK)</label>
-          <input id="ab-gsec" type="password" class="field" style="font-family:var(--font-mono);font-size:12.5px;" value="${esc(go.client_secret || "")}" placeholder="GOCSPX-..." />
+          <input id="ab-gsec" type="password" class="field" style="font-family:var(--font-mono);font-size:12.5px;" value="${esc(go.client_secret || "")}" placeholder="Nhập Google OAuth Client Secret..." />
           <div class="mem-chip-row" style="margin-top:6px;">
             <span style="font-size:11px;font-family:var(--font-mono);flex:1;overflow:hidden;text-overflow:ellipsis;">${esc(base)}/auth/google/callback</span>
             <button type="button" class="ws-chip-btn tap" onclick="copyText('${esc(base)}/auth/google/callback','Đã copy Redirect URI')">Copy URI</button>

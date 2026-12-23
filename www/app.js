@@ -1,5 +1,5 @@
 /* API AI v3.7 — Vision Fix + Slash Commands (/new /compact /plan) + Reference Image Style-Lock + Office Studio (PPTX/DOCX/XLSX/PDF) */
-const META = window.__APP_META__ || { verCode: 20, verName: "2.0.20", repo: "bangnguyentx/BANG_GPT", workerUrl: "" };
+const META = window.__APP_META__ || { verCode: 20, verName: "2.0.20", repo: "bangnguyentx/BANG_GPT_plus", workerUrl: "" };
 
 const THINK_LEVELS = [
   { id: "low", title: "Thấp", sub: "Phản hồi nhanh · reasoning: low", prompt: "Trả lời ngắn gọn, trực diện, không lan man." },
@@ -110,7 +110,8 @@ let S = {
 const esc = s => String(s || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 function haptic(t = "tap") {
   if (!S.cfg?.haptics || !navigator.vibrate) return;
-  try { navigator.vibrate({ tap: 8, switch: 14, ok: [10, 26, 12], err: [22, 36, 22] }[t] || 8); } catch {}
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+  try { navigator.vibrate({ tap: 8, tick: 6, switch: 14, ok: [10, 26, 12], err: [22, 36, 22] }[t] || 8); } catch {}
 }
 
 
@@ -268,7 +269,7 @@ function toggleAcc(id, chId = null) {
 function getApiBase() { return (S.cfg.serverUrl || "").trim().replace(/\/+$/, ""); }
 async function apiFetch(path, { method = "GET", body = null, auth = true, signal = null } = {}) {
   const base = getApiBase();
-  if (!base) throw new Error("Ứng dụng chưa có địa chỉ máy chủ. Liên hệ Admin.");
+  if (!base) throw new Error("Không thể kết nối máy chủ. Vui lòng thử lại sau.");
   const headers = { "Content-Type": "application/json", "X-Device-Id": S.cfg.deviceId };
   if (auth && S.cfg.token) headers["Authorization"] = `Bearer ${S.cfg.token}`;
   const res = await fetch(`${base}${path}`, { method, headers, body: body ? JSON.stringify(body) : null, signal });
@@ -968,12 +969,17 @@ async function handleImages(files) { for (const f of files || []) { const p = aw
 async function handleVideo(files) {
   const f = files?.[0]; if (!f) return; showToast("Đang tách 6 khung hình từ video");
   const v = document.createElement("video"), url = URL.createObjectURL(f); v.muted = true; v.playsInline = true; v.src = url;
+  v.onerror = () => { try { URL.revokeObjectURL(url); } catch {} };
   v.onloadedmetadata = async () => {
-    const dur = Math.max(v.duration || 1, 0.5), c = document.createElement("canvas"), sc = Math.min(1, 960 / (v.videoWidth || 960));
-    c.width = Math.round((v.videoWidth || 640) * sc); c.height = Math.round((v.videoHeight || 360) * sc);
-    const ctx = c.getContext("2d"), seek = t => new Promise(r => { v.onseeked = r; v.currentTime = Math.min(t, Math.max(0, dur - 0.1)); });
-    for (let i = 1; i <= 6; i++) { const sec = Number(((dur / 7) * i).toFixed(1)); await seek(sec); ctx.drawImage(v, 0, 0, c.width, c.height); S.atts.push({ id: "vf-" + Date.now() + i, type: "video_frame", name: `${f.name} (${sec}s)`, dataUrl: c.toDataURL("image/jpeg", 0.82) }); }
-    URL.revokeObjectURL(url); renderChips(); updateOrbButton(); haptic("ok"); showToast("Đã tách 6 khung hình video");
+    try {
+      const dur = Math.max(v.duration || 1, 0.5), c = document.createElement("canvas"), sc = Math.min(1, 960 / (v.videoWidth || 960));
+      c.width = Math.round((v.videoWidth || 640) * sc); c.height = Math.round((v.videoHeight || 360) * sc);
+      const ctx = c.getContext("2d"), seek = t => new Promise(r => { v.onseeked = r; v.currentTime = Math.min(t, Math.max(0, dur - 0.1)); });
+      for (let i = 1; i <= 6; i++) { const sec = Number(((dur / 7) * i).toFixed(1)); await seek(sec); ctx.drawImage(v, 0, 0, c.width, c.height); S.atts.push({ id: "vf-" + Date.now() + i, type: "video_frame", name: `${f.name} (${sec}s)`, dataUrl: c.toDataURL("image/jpeg", 0.82) }); }
+      renderChips(); updateOrbButton(); haptic("ok"); showToast("Đã tách 6 khung hình video");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   };
   document.getElementById("in-vid").value = "";
 }
@@ -1033,14 +1039,15 @@ async function handleDocs(files) {
     const { text, pages } = await extractRealFileText(f);
     let finalTxt = text;
     let digested = false;
-    // If PDF/Doc is very long (> 6000 chars), auto-digest via GPT 6.2 Sol to save ~80% tokens!
-    if (text.length > 6000 && S.user?.licenseActive) {
-      showToast(`Đang lọc gọn ${f.name}${pages ? ` (${pages} trang)` : ""} bằng ${S.cfg.repoReaderModel || "GPT 6.2 Sol"}...`);
+    // Part 5 #9 (2B): Only auto-digest when economyFileFilter is explicitly ON; otherwise selected model reads verbatim!
+    if (S.cfg?.economyFileFilter && text.length > 6000 && S.user?.licenseActive) {
+      const readerId = typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol");
+      showToast(`Đang lọc gọn ${f.name}${pages ? ` (${pages} trang)` : ""} ở chế độ Tiết kiệm...`);
       try {
         const r = await apiFetch("/ai/digest", {
           method: "POST",
           body: {
-            readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+            readerModelId: readerId,
             instruction: `Trích xuất đầy đủ ý chính, số liệu, câu hỏi/đề bài và cấu trúc từ tài liệu "${f.name}" để mô hình chính xử lý chính xác mà tiết kiệm token.`,
             content: text
           }
@@ -1299,7 +1306,9 @@ async function callStatelessAgent(chat, modelId, roleId, sysPrompt, userPrompt, 
       mode: "four_agent",
       agentRole: roleId,
       uiModelId: modelId,
-      thinkingLevel: S.cfg.thinkingLevel || "high",
+      thinkingLevel: typeof window.v64GetEffectiveThinkingLevel === "function"
+        ? window.v64GetEffectiveThinkingLevel(S.cfg.thinkingLevel || "high")
+        : (S.cfg.thinkingLevel || "high"),
       messages: [
         { role: "system", content: sysPrompt },
         { role: "user", content: userContent }
@@ -1346,13 +1355,13 @@ async function callStatelessAgent(chat, modelId, roleId, sysPrompt, userPrompt, 
       for (const l of lines) {
         const t = l.trim(); if (!t.startsWith("data:")) continue;
         const d = t.slice(5).trim(); if (d === "[DONE]") continue;
-        try { const delta = JSON.parse(d).choices?.[0]?.delta?.content || ""; if (delta) { acc += delta; onToken(acc); } } catch {}
+        try { const delta = JSON.parse(d).choices?.[0]?.delta?.content || ""; if (delta) { acc += delta; if (typeof onToken === "function") onToken(acc); } } catch {}
       }
     }
   } else {
     const raw = await res.text();
     try { acc = JSON.parse(raw).choices?.[0]?.message?.content || raw; } catch { acc = raw; }
-    onToken(acc);
+    if (typeof onToken === "function") onToken(acc);
   }
   return { text: acc, slot: slotLbl || "" };
 }
@@ -1885,7 +1894,7 @@ async function runGenImage(chat, prompt, sentAtts = []) {
           method: "POST",
           body: {
             digestMode: "vision_style",
-            readerModelId: "gpt-6.2-sol",
+            readerModelId: typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : "gpt-6.2-sol",
             instruction: `Analyze this reference image (${refImg.name}) and extract its exact brand visual style DNA so the generated image "${prompt}" matches its palette, mood, geometry, and aesthetic.`,
             content: "",
             imageDataUrl: refImg.dataUrl
@@ -2222,7 +2231,7 @@ async function loadAdminData(silent = false) {
     const wv = document.getElementById("admin-worker-ver");
     if (wv) {
       if (Number(data.backendVersion || 0) >= 4) {
-        wv.innerHTML = `<span style="color:var(--ok-ink);">Worker v4.0</span>`;
+        wv.innerHTML = `<span style="color:var(--ok-ink);">Worker v${esc(String(data.backendVersion))}</span>`;
       } else {
         wv.innerHTML = `<span style="color:var(--warn-ink);">Worker cũ (cần Deploy v4.0)</span>`;
       }
@@ -2609,7 +2618,7 @@ function adminEditProviderModal(idx) {
       <option value="responses" ${p?.protocol==="responses"?"selected":""}>OpenAI Responses (/responses · Codex)</option>
     </select>
     <label class="f-lbl">Danh sách API Key (mỗi dòng 1 key)</label>
-    <textarea id="ep-keys" class="field" rows="4" style="font-family:var(--font-mono);font-size:12.5px;" placeholder="sk-...">${esc((p?.api_keys||[]).join("\n"))}</textarea>
+    <textarea id="ep-keys" class="field" rows="4" style="font-family:var(--font-mono);font-size:12.5px;" placeholder="Dán API Key (mỗi dòng 1 key)...">${esc((p?.api_keys||[]).join("\n"))}</textarea>
     <div class="s-row" onclick="document.getElementById('ep-en').classList.toggle('on')"><span>Kích hoạt nguồn API này</span><div id="ep-en" class="sw ${p?.enabled!==false?"on":""}"></div></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
       <button class="btn-s tap" onclick="closeModal()">Hủy</button>
@@ -3610,13 +3619,13 @@ async function mergeReplyIntoSharedContext(msgId, silent = false) {
   if (!ctx) {
     ctx = { id: "ctx-" + Date.now(), title: "boi-canh.md", content: `# Bối cảnh ${chat?.title || "dự án"}\n`, updatedAt: Date.now() };
   }
-  showToast(`Đang hợp nhất vào ${ctx.title} bằng ${S.cfg.repoReaderModel || "GPT 6.2 Sol"}...`);
+  showToast(`Đang hợp nhất vào ${ctx.title}...`);
   try {
     const r = await apiFetch("/ai/digest", {
       method: "POST",
       body: {
         digestMode: "merge_context",
-        readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+        readerModelId: typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol"),
         instruction: "Hợp nhất bối cảnh cũ và kết quả/quyết định mới dưới đây thành đúng 1 bản boi-canh.md gọn sạch duy nhất.",
         content: `=== BOI-CANH.MD HIỆN TẠI ===\n${ctx.content}\n\n=== CẬP NHẬT MỚI TỪ AI ===\n${replyTxt.slice(0, 10000)}`
       }
@@ -3667,7 +3676,7 @@ async function buildRepoIndexViaCheapReader(sk) {
     const r = await apiFetch("/ai/digest", {
       method: "POST",
       body: {
-        readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+        readerModelId: typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol"),
         instruction: "Lập Bản đồ Kiến trúc Repo (Repo Index) siêu gọn dưới 300 từ: mục đích repo, cấu trúc thư mục quan trọng và vai trò các file chính.",
         content: sample
       }
@@ -3948,10 +3957,11 @@ async function handleMemberFilePick(files) {
   for (const f of files || []) {
     const txt = (await extractRealFileText(f)).text.slice(0, 30000);
     let digest = "";
-    if (txt.length > 3500) {
-      showToast(`Đang lọc gọn tệp ${f.name} bằng ${S.cfg.repoReaderModel || "GPT 6.2 Sol"}...`);
+    if (S.cfg?.economyFileFilter && txt.length > 3500) {
+      const readerId = typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol");
+      showToast(`Đang lọc gọn tệp ${f.name} ở chế độ Tiết kiệm...`);
       try {
-        const r = await apiFetch("/ai/digest", { method: "POST", body: { readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol", instruction: `Tóm tắt trọng tâm tài liệu "${f.name}" cho vai trò "${mem.role}".`, content: txt } });
+        const r = await apiFetch("/ai/digest", { method: "POST", body: { readerModelId: readerId, instruction: `Tóm tắt trọng tâm tài liệu "${f.name}" cho vai trò "${mem.role}".`, content: txt } });
         if (r.ok) digest = (await r.json()).digest || "";
       } catch {}
     }
@@ -4422,10 +4432,11 @@ async function handleTutorFilePick(files) {
   for (const f of files || []) {
     const txt = (await extractRealFileText(f)).text.slice(0, 30000);
     let digest = "";
-    if (txt.length > 3500) {
-      showToast(`Đang tóm tắt đề/tài liệu ${f.name} bằng ${S.cfg.repoReaderModel || "GPT 6.2 Sol"}...`);
+    if (S.cfg?.economyFileFilter && txt.length > 3500) {
+      const readerId = typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId() : (S.cfg.repoReaderModel || "gpt-6.2-sol");
+      showToast(`Đang tóm tắt đề/tài liệu ${f.name} ở chế độ Tiết kiệm...`);
       try {
-        const r = await apiFetch("/ai/digest", { method: "POST", body: { readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol", instruction: `Trích xuất kiến thức trọng tâm, dạng bài và công thức từ tài liệu "${f.name}" môn ${targetTutor.subject}.`, content: txt } });
+        const r = await apiFetch("/ai/digest", { method: "POST", body: { readerModelId: readerId, instruction: `Trích xuất kiến thức trọng tâm, dạng bài và công thức từ tài liệu "${f.name}" môn ${targetTutor.subject}.`, content: txt } });
         if (r.ok) digest = (await r.json()).digest || "";
       } catch {}
     }
@@ -4788,14 +4799,15 @@ async function runPreFlightToolsAndMcp(aiMsg, text, chosenUi) {
         if (d.kind === "github_repo") {
           aiMsg.fetchedRepoUrl = cleanU;
           endStep(st, "done", `Đã đọc Repo ${d.title} (${d.meta?.fileCount || 0} tệp${d.cached ? " · Cache" : ""})`, contentForMain);
-          // Cheap GPT 6.2 Sol digest if main model is expensive (>= x2.0) to avoid 500K token burn!
-          if (Number(chosenUi?.cost_multiplier || 1.2) >= 2.0 && contentForMain.length > 2600) {
-            const st2 = pushStep(`Lọc cấu trúc & phụ thuộc bằng ${S.cfg.repoReaderModel || "GPT 6.2 Sol"}...`);
+          // Part 5 #9 (2B): Only pre-digest GitHub repo links when economyFileFilter is explicitly ON!
+          if (S.cfg?.economyFileFilter && Number(chosenUi?.cost_multiplier || 1.2) >= 2.0 && contentForMain.length > 2600) {
+            const readerId = typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId(chosenUi) : (S.cfg.repoReaderModel || "gpt-6.2-sol");
+            const st2 = pushStep(`Lọc cấu trúc & phụ thuộc (${readerId})...`);
             try {
               const dr = await apiFetch("/ai/digest", {
                 method: "POST",
                 body: {
-                  readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+                  readerModelId: readerId,
                   instruction: `Người dùng gửi repo ${d.title} kèm yêu cầu: "${text.slice(0, 300)}". Trích xuất cấu trúc lõi, dependencies, điểm vào và thông tin cần thiết nhất.`,
                   content: contentForMain
                 }
@@ -4845,7 +4857,7 @@ async function runPreFlightToolsAndMcp(aiMsg, text, chosenUi) {
       const pr = await apiFetch("/ai/digest", {
         method: "POST",
         body: {
-          readerModelId: S.cfg.repoReaderModel || "gpt-6.2-sol",
+          readerModelId: typeof window.getEffectiveDigestModelId === "function" ? window.getEffectiveDigestModelId(chosenUi) : (S.cfg.repoReaderModel || "gpt-6.2-sol"),
           instruction: `Danh sách MCP tools: ${JSON.stringify(catalog.map(c => ({ serverId: c.serverId, toolName: c.toolName, desc: c.desc })))}. Nếu yêu cầu người dùng CẦN gọi 1-2 tool ở trên để lấy dữ liệu thật, trả về ĐÚNG 1 mảng JSON: [{"serverId":"...","toolName":"...","arguments":{...}}]. Nếu không cần gọi tool nào, trả về đúng []. KHÔNG viết chữ giải thích.`,
           content: `Yêu cầu người dùng: ${text}`
         }

@@ -904,7 +904,7 @@
       <div id="v50-qr-status-bar" class="mem-chip-row" style="border:1px solid var(--accent-rim);background:var(--accent-soft);margin-bottom:10px;align-items:flex-start;">
         <div style="font-size:12px;color:var(--info-ink);line-height:1.45;">
           <b>Đang chờ thanh toán</b><br/>
-          ${autoReady ? "Tự kiểm tra đơn này tối đa 10 phút. Chuyển đúng nội dung là hệ thống tự kích hoạt ngay!" : "Quét mã chuyển đúng nội dung rồi bấm Kiểm tra thanh toán (hoặc chờ Admin duyệt)."}
+          ${autoReady ? "Tự kiểm tra đơn này tối đa 10 phút. Chuyển đúng nội dung là hệ thống tự kích hoạt ngay!" : "Quét mã chuyển đúng nội dung rồi bấm Kiểm tra thanh toán để hệ thống đối soát."}
         </div>
       </div>
       ${qrUrl ? `<div class="cx-qr-frame"><img src="${esc(qrUrl)}" alt="VietQR Napas 247" /></div>` : ""}
@@ -930,6 +930,7 @@
     }, 5000);
   };
 
+  window.stopQrPolling = stopQrPolling;
   window.closeVietQrModal = function () { stopQrPolling(); closeModal(); };
 
   window.checkVietQrOrderNow = async function (code, silent = false) {
@@ -1535,7 +1536,7 @@
         <span class="cx-conn-ico" style="background:${meta.color};">${esc(meta.short)}</span>
         <div><h3 style="font-size:16px;font-weight:600;margin:0;">Kết nối ${esc(meta.name)}</h3><div style="font-size:12px;color:var(--ink-3);">${esc(meta.hint)}</div></div>
       </div>
-      <label class="f-lbl">MCP Endpoint URL của ${esc(meta.name)} (Composio / Zapier / n8n MCP)</label>
+      <label class="f-lbl">MCP Endpoint URL của ${esc(meta.name)} (Zapier / n8n / Custom MCP)</label>
       <input id="cn-url" class="field" value="${esc(cur?.mcpUrl || "")}" placeholder="https://mcp.example.com/..." />
       <label class="f-lbl">API Key / Bearer Token (tùy chọn)</label>
       <input id="cn-tok" type="password" class="field" value="${esc(cur?.token || "")}" placeholder="Nhập token hoặc để trống" />

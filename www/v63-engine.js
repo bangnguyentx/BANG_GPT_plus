@@ -856,10 +856,10 @@
         <label class="f-lbl">Link tải trực tiếp APK tùy chỉnh (để trống = tự lấy GitHub Releases mới nhất)</label>
         <input id="ad-apk-url" class="field" value="${esc(ad.apk_url || "")}" placeholder="https://github.com/.../releases/latest/download/API-AI.apk" />
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <div><label class="f-lbl">GitHub Repo phát hành</label><input id="ad-gh-repo" class="field" value="${esc(ad.github_repo || META.repo || "bangnguyentx/BANG_GPT")}" /></div>
-          <div><label class="f-lbl">Ghi chú phiên bản (tùy chọn)</label><input id="ad-ver-note" class="field" value="${esc(ad.version_note || "")}" placeholder="VD: v6.3 — Hỗ trợ Project & Max" /></div>
+          <div><label class="f-lbl">GitHub Repo phát hành</label><input id="ad-gh-repo" class="field" value="${esc(ad.github_repo || META.repo || "bangnguyentx/BANG_GPT_plus")}" /></div>
+          <div><label class="f-lbl">Ghi chú phiên bản (tùy chọn)</label><input id="ad-ver-note" class="field" value="${esc(ad.version_note || "")}" placeholder="VD: v6.4 — Effort Plasma &amp; Teamwork" /></div>
         </div>
-        <button type="button" class="btn-p tap" style="width:100%;margin-top:10px;" onclick="v63SaveAppDownloadAndAll()">Lưu cấu hình Tải App &amp; Toàn bộ v6.3</button>`;
+        <button type="button" class="btn-p tap" style="width:100%;margin-top:10px;" onclick="v63SaveAppDownloadAndAll()">Lưu cấu hình Tải App &amp; Toàn bộ v6.4</button>`;
       box.appendChild(card);
     }
   };
@@ -872,7 +872,7 @@
   window.v63SaveAppDownloadAndAll = async function () {
     const app_download = {
       apk_url: document.getElementById("ad-apk-url")?.value?.trim() || "",
-      github_repo: document.getElementById("ad-gh-repo")?.value?.trim() || META.repo || "bangnguyentx/BANG_GPT",
+      github_repo: document.getElementById("ad-gh-repo")?.value?.trim() || META.repo || "bangnguyentx/BANG_GPT_plus",
       version_note: document.getElementById("ad-ver-note")?.value?.trim() || ""
     };
     await apiFetch("/admin/config/save", { method: "POST", body: { app_download } });
@@ -939,7 +939,7 @@
     if (!box || box.querySelector("#v63-download-app-row")) return;
     const isApk = isNativeApk();
     const subTxt = isApk
-      ? `Bản hiện tại v${META.verName || "6.3"} · Kiểm tra & tải bản mới`
+      ? `Bản hiện tại v${META.verName || "6.4"} · Kiểm tra & tải bản mới`
       : (isIOS() ? "Cài ứng dụng lên màn hình chính iPhone/iPad" : "Tải file Android APK mới nhất về máy");
 
     const card = document.createElement("div");
@@ -963,7 +963,7 @@
     haptic("tap");
     const dlCfg = window.V50?.publicAuthCfg?.appDownload || {};
     const customUrl = (dlCfg.apk_url || "").trim();
-    const repo = (dlCfg.github_repo || META.repo || "bangnguyentx/BANG_GPT").trim();
+    const repo = (dlCfg.github_repo || META.repo || "bangnguyentx/BANG_GPT_plus").trim();
     const note = (dlCfg.version_note || "").trim();
 
     if (isIOS() && !isNativeApk()) {

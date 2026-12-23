@@ -42,11 +42,24 @@
     syncGlobalStreamingUi();
     renderChatsList();
   }
+  window.setChatRun = setChatRun;
+  window.clearChatRun = clearChatRun;
+
   window.stopCurrentChatRun = function () {
     const run = window.getCurrentChatRun();
     if (run?.abort) {
       try { run.abort.abort(); } catch {}
+      if (run.jobId) {
+        if (typeof window.v62MarkBgJobDone === "function") window.v62MarkBgJobDone(run.jobId);
+        apiFetch("/ai/jobs/cancel", { method: "POST", body: { jobId: run.jobId } }).catch(() => {});
+      }
       showToast("Đã dừng tác vụ của đoạn chat hiện tại");
+      return;
+    }
+    if (S.abort) {
+      try { S.abort.abort(); } catch {}
+      S.streaming = false;
+      showToast("Đã dừng tác vụ đang chạy");
     }
   };
 
@@ -54,7 +67,7 @@
   // and switching to another chat lets you send immediately!
   window.handleOrbAction = function () {
     const curRun = window.getCurrentChatRun();
-    if (curRun) { window.stopCurrentChatRun(); return; }
+    if (curRun || S.streaming) { window.stopCurrentChatRun(); return; }
     const has = (document.getElementById("prompt-in")?.value || "").trim().length > 0 || S.atts.length > 0;
     if (has) return sendPrompt();
     openLiveVoice();
@@ -743,16 +756,22 @@
       + (localProjectExtra ? `${localProjectExtra}\n\n` : "")
       + buildSystemPrompt(chat, text, sentAtts.some(a => a.dataUrl), opts.handoffSummary || "", digestedRepoText, tutorExtraSys);
 
-    const thinkLv = S.cfg.thinkingLevel || "high";
+    const baseThinkLv = S.cfg.thinkingLevel || "high";
+    const thinkLv = typeof window.v64GetEffectiveThinkingLevel === "function"
+      ? window.v64GetEffectiveThinkingLevel(baseThinkLv)
+      : baseThinkLv;
+    const boostMode = S.cfg?.boostMode || "1x";
     const chatId = chat.id;
+    const bgJobId = "job-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
     const ctrl = new AbortController();
-    setChatRun(chatId, { abort: ctrl, label: chosenUi.short || chosenUi.title, type: "chat" });
+    setChatRun(chatId, { abort: ctrl, jobId: bgJobId, label: chosenUi.short || chosenUi.title, type: "chat" });
 
     bgStartTask(activeTutor ? `Gia sư ${activeTutor.name} đang soạn bài` : "API AI đang trả lời", `${chosenUi.short || chosenUi.title} · giữ kết nối nền`);
 
     const aiMsg = {
       id: "m-" + (Date.now() + 1), role: "assistant", text: "", thinking: "", thinkingLevel: thinkLv, thinkMs: 0,
-      modelLabel: opts.customModelLabel || `${chosenUi.short || chosenUi.title} · ${THINK_LEVELS.find(x => x.id === thinkLv)?.title || "Cao"}`,
+      bgJobId,
+      modelLabel: opts.customModelLabel || `${chosenUi.short || chosenUi.title} · ${THINK_LEVELS.find(x => x.id === thinkLv)?.title || "Cao"}${boostMode !== "1x" ? ` · Boost ${boostMode}` : ""}`,
       slot: "", citedFile: sentAtts[0]?.name || "", toolSteps: [], sources: [], fetchedRepoUrl: "",
       feedback: null, streaming: true, failedSwitch: false, canSwitch: false, isPlanLock: Boolean(S._turnPlanLock), planPrompt: S._turnPlanLock ? text : "", ts: Date.now()
     };
@@ -760,14 +779,19 @@
     if (S.activeChatId === chatId) { renderMessages(); safeScrollBottomIfUnlocked(true); }
 
     try {
+      // Part 2.1: Run isolated parallel subagents (Browser / Research-Codebase / Vision) without polluting chat memory
+      let subagentPacket = "";
+      if (typeof window.v64RunIsolatedSubagents === "function") {
+        const saRes = await window.v64RunIsolatedSubagents(text, aiMsg, window.v63GetActiveProject?.(), { images: sentAtts.filter(a => a.dataUrl) });
+        if (saRes?.contextPacket) subagentPacket = saRes.contextPacket;
+      }
       const preFlightContext = await runPreFlightToolsAndMcp(aiMsg, text, chosenUi);
-      const fullSysPrompt = preFlightContext ? `${sysPrompt}\n\n${preFlightContext}` : sysPrompt;
+      const extraCtx = [subagentPacket, preFlightContext].filter(Boolean).join("\n\n");
+      const fullSysPrompt = extraCtx ? `${sysPrompt}\n\n${extraCtx}` : sysPrompt;
       const msgs = typeof window.v60BuildAntiAmnesiaPayload === "function"
         ? window.v60BuildAntiAmnesiaPayload(chat, aiMsg, fullSysPrompt, text)
         : [{ role: "system", content: fullSysPrompt }];
 
-      const bgJobId = "job-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7);
-      aiMsg.bgJobId = bgJobId;
       if (typeof window.v62RegisterBgJob === "function") {
         window.v62RegisterBgJob({ jobId: bgJobId, chatId, msgId: aiMsg.id, modelLabel: aiMsg.modelLabel });
       }
@@ -900,6 +924,24 @@
         if (aiMsg.thinking) aiMsg.thinkMs = Date.now() - thinkStart;
       }
 
+      // Part 1.3: Boost 2x runs a 2nd self-verification & refinement pass before finalizing!
+      if (boostMode === "2x" && aiMsg.text && !ctrl.signal.aborted && typeof callStatelessAgent === "function") {
+        try {
+          aiMsg.toolSteps.push({ id: "b2x", label: "Boost 2x · Tự kiểm định & hoàn thiện lượt 2...", status: "running", raw: "" });
+          if (S.activeChatId === chatId) renderMessages();
+          const verifyPrompt = `Hãy tự kiểm định câu trả lời nháp sau đối với yêu cầu của người dùng.
+Kiểm tra lỗi logic, thiếu sót kỹ thuật, cú pháp code hoặc điểm chưa rõ ràng, rồi xuất RA BẢN TRẢ LỜI HOÀN CHỈNH TỐT NHẤT (không cần giải thích quá trình sửa).
+Yêu cầu người dùng:\n${text.slice(0, 3000)}\n\nCâu trả lời nháp lượt 1:\n${aiMsg.text.slice(0, 14000)}`;
+          const refined = await callStatelessAgent(chat, chosenUi.id, "boost_2x_verify", "Bạn là chuyên gia tự phản biện & nâng cấp chất lượng câu trả lời ở chế độ Boost 2x.", verifyPrompt, () => {}, [], ctrl.signal);
+          const refText = typeof refined === "string" ? refined : (refined?.text || "");
+          if (refText && refText.trim().length > 20) {
+            aiMsg.text = refText.trim();
+          }
+          const st = aiMsg.toolSteps.find(x => x.id === "b2x");
+          if (st) { st.status = "done"; st.label = "Boost 2x · Đã tự kiểm định lượt 2"; }
+        } catch {}
+      }
+
       if (S.activeTool === "canvas" && S.activeChatId === chatId) {
         const m = aiMsg.text.match(/```html\n([\s\S]*?)```/i);
         if (m) openCanvasCode(m[1], chat.title);
@@ -914,7 +956,7 @@
       aiMsg.streaming = false;
       chat.updatedAt = Date.now();
       clearChatRun(chatId);
-      if (aiMsg.bgJobId && aiMsg.text && !aiMsg.text.includes("*(Đã dừng)*") && typeof window.v62MarkBgJobDone === "function") {
+      if (aiMsg.bgJobId && typeof window.v62MarkBgJobDone === "function") {
         window.v62MarkBgJobDone(aiMsg.bgJobId);
       }
       if (S.activeRuns.size === 0) bgStopTask();
@@ -1741,6 +1783,8 @@
           ${m.goodCheckpoint ? `<span class="checkpoint-badge">✓ Mốc tốt</span>` : ""}
           ${(S.user?.role === "admin" && m.slot) ? `<span class="meta-pill nowrap-pill">${esc(m.slot)}</span>` : ""}
         </div>
+        ${typeof window.v64RenderSubagentCard === "function" ? window.v64RenderSubagentCard(m) : ""}
+        ${typeof window.v64RenderTeamworkCard === "function" ? window.v64RenderTeamworkCard(m) : ""}
         ${renderToolStepsBlock(m)}
         ${thinkBlock}${wavy}<div class="md ${m.streaming ? "streaming-live" : ""}" id="md-${m.id}">${m.text ? renderMd(m.text) : ""}</div>${(Array.isArray(m.filePatches) && m.filePatches.length && typeof window.v63RenderFilePatchesHtml === "function") ? window.v63RenderFilePatchesHtml(m) : ""}
         ${renderSourcesStrip(m.sources)}

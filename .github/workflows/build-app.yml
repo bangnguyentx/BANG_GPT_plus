@@ -1,4 +1,4 @@
-name: Build & Release Android APK (API AI v6.3)
+name: Build & Release Android APK (API AI v6.4)
 
 on:
   push:
@@ -56,7 +56,7 @@ jobs:
           RUN_NUM: ${{ github.run_number }}
         run: |
           mkdir -p www
-          for f in index.html app.css app.js office-studio.js skills-pack.js v36-pro.js v37-engine.js v38-engine.js v50-centrix.js brand-icons.js v60-upgrade.js v62-engine.js v63-engine.js manifest.json sw.js logo.png logo-mark.png; do
+          for f in index.html app.css app.js office-studio.js skills-pack.js v36-pro.js v37-engine.js v38-engine.js v50-centrix.js brand-icons.js v60-upgrade.js v62-engine.js v63-engine.js v64-engine.js manifest.json sw.js logo.png logo-mark.png; do
             if [ -f "$f" ] && [ ! -f "www/$f" ]; then
               cp "$f" "www/$f"
             fi
@@ -66,7 +66,7 @@ jobs:
           const fs = require("fs");
           const verCode = 10 + parseInt(process.env.RUN_NUM || "1", 10);
           const verName = `2.0.${process.env.RUN_NUM || "1"}`;
-          const repo = process.env.GITHUB_REPO || "bangnguyentx/BANG_GPT";
+          const repo = process.env.GITHUB_REPO || "bangnguyentx/BANG_GPT_plus";
           const apiUrl = (process.env.BACKEND_API_URL || "").trim();
 
           if (!fs.existsSync("www/index.html")) {
@@ -576,7 +576,8 @@ jobs:
                       String filePath = call.getString("path", "");
                       Double offVal = call.getDouble("offset", 0.0);
                       long offset = offVal != null ? offVal.longValue() : 0L;
-                      Integer maxVal = call.getInt("maxBytes", 65536);
+                      Integer maxVal = call.getInt("maxBytes", null);
+                      if (maxVal == null) maxVal = call.getInt("length", 65536);
                       int maxBytes = Math.min(Math.max(1024, maxVal != null ? maxVal : 65536), 524288);
                       boolean asBase64 = Boolean.TRUE.equals(call.getBoolean("asBase64", false));
                       File f = new File(filePath != null ? filePath : "");
@@ -596,9 +597,12 @@ jobs:
                       }
                       JSObject ret = new JSObject();
                       ret.put("size", totalLen);
+                      ret.put("totalSize", totalLen);
                       ret.put("bytesRead", toRead);
                       if (asBase64) {
-                          ret.put("base64", Base64.encodeToString(buf, Base64.NO_WRAP));
+                          String b64 = Base64.encodeToString(buf, Base64.NO_WRAP);
+                          ret.put("base64", b64);
+                          ret.put("content", b64);
                       } else {
                           ret.put("text", new String(buf, java.nio.charset.StandardCharsets.UTF_8));
                       }
@@ -730,17 +734,92 @@ jobs:
                       call.reject("Loi tim kiem Grep: " + ex.getMessage());
                   }
               }
+
+              @PluginMethod
+              public void getPendingAuthCode(PluginCall call) {
+                  try {
+                      org.json.JSONObject data = MainActivity.consumePendingAuth(getContext());
+                      JSObject ret = new JSObject();
+                      ret.put("code", data.optString("code", ""));
+                      ret.put("token", data.optString("token", ""));
+                      ret.put("isNew", data.optBoolean("isNew", false));
+                      call.resolve(ret);
+                  } catch (Exception ex) {
+                      JSObject empty = new JSObject();
+                      empty.put("code", "");
+                      empty.put("token", "");
+                      empty.put("isNew", false);
+                      call.resolve(empty);
+                  }
+              }
+
+              @PluginMethod
+              public void openExternalUrl(PluginCall call) {
+                  try {
+                      String url = call.getString("url", "");
+                      if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+                          call.reject("URL khong hop le (chi ho tro http/https).");
+                          return;
+                      }
+                      Intent intent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      getContext().startActivity(intent);
+                      JSObject ret = new JSObject();
+                      ret.put("ok", true);
+                      call.resolve(ret);
+                  } catch (Exception ex) {
+                      call.reject("Khong mo duoc lien ket ngoai: " + ex.getMessage());
+                  }
+              }
           }
           `;
           fs.writeFileSync(path.join(pkgDir, "ApiAiBackgroundPlugin.java"), pluginJava);
 
           const mainActJava = `package com.bang.chatgpt;
 
+          import android.content.Context;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.os.Bundle;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
+              private static final String AUTH_PREFS = "apiai_auth_prefs";
+              public static volatile String pendingAuthCode = null;
+              public static volatile String pendingAuthToken = null;
+              public static volatile boolean pendingAuthIsNew = false;
+
+              public static synchronized org.json.JSONObject consumePendingAuth(Context ctx) {
+                  org.json.JSONObject out = new org.json.JSONObject();
+                  try {
+                      String code = pendingAuthCode;
+                      String token = pendingAuthToken;
+                      boolean isNew = pendingAuthIsNew;
+                      pendingAuthCode = null;
+                      pendingAuthToken = null;
+                      pendingAuthIsNew = false;
+
+                      if (ctx != null) {
+                          SharedPreferences sp = ctx.getSharedPreferences(AUTH_PREFS, MODE_PRIVATE);
+                          long savedAt = sp.getLong("pending_ts", 0L);
+                          boolean fresh = savedAt > 0L && (System.currentTimeMillis() - savedAt) < 120000L;
+                          if ((code == null || code.isEmpty()) && fresh) {
+                              code = sp.getString("pending_code", "");
+                              isNew = sp.getBoolean("pending_is_new", isNew);
+                          }
+                          if ((token == null || token.isEmpty()) && fresh) {
+                              token = sp.getString("pending_token", "");
+                              isNew = sp.getBoolean("pending_is_new", isNew);
+                          }
+                          sp.edit().clear().apply();
+                      }
+                      out.put("code", code != null ? code : "");
+                      out.put("token", token != null ? token : "");
+                      out.put("isNew", isNew);
+                  } catch (Exception ignored) {}
+                  return out;
+              }
+
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(ApiAiBackgroundPlugin.class);
@@ -761,15 +840,49 @@ jobs:
                   if (intent == null || intent.getData() == null) return;
                   android.net.Uri data = intent.getData();
                   if ("apiai".equals(data.getScheme()) && "auth".equals(data.getHost())) {
+                      final String code = data.getQueryParameter("code");
                       final String token = data.getQueryParameter("token");
-                      final String isNew = data.getQueryParameter("isNew");
-                      if (token != null && !token.isEmpty() && getBridge() != null && getBridge().getWebView() != null) {
-                          getBridge().getWebView().postDelayed(() -> {
-                              getBridge().getWebView().evaluateJavascript(
-                                  "window.__ON_NATIVE_GOOGLE_AUTH__ && window.__ON_NATIVE_GOOGLE_AUTH__(" + org.json.JSONObject.quote(token) + "," + ("1".equals(isNew) ? "true" : "false") + ");",
-                                  null
-                              );
-                          }, 550);
+                      final boolean isNew = "1".equals(data.getQueryParameter("isNew"));
+
+                      if (code != null && !code.isEmpty()) {
+                          pendingAuthCode = code;
+                          pendingAuthIsNew = isNew;
+                          getSharedPreferences(AUTH_PREFS, MODE_PRIVATE).edit()
+                              .putString("pending_code", code)
+                              .putBoolean("pending_is_new", isNew)
+                              .putLong("pending_ts", System.currentTimeMillis())
+                              .apply();
+                          if (getBridge() != null && getBridge().getWebView() != null) {
+                              getBridge().getWebView().postDelayed(() -> {
+                                  if (getBridge() != null && getBridge().getWebView() != null) {
+                                      getBridge().getWebView().evaluateJavascript(
+                                          "window.__ON_NATIVE_GOOGLE_AUTH_CODE__ && window.__ON_NATIVE_GOOGLE_AUTH_CODE__(" + org.json.JSONObject.quote(code) + "," + (isNew ? "true" : "false") + ");",
+                                          null
+                                      );
+                                  }
+                              }, 450);
+                          }
+                          return;
+                      }
+
+                      if (token != null && !token.isEmpty()) {
+                          pendingAuthToken = token;
+                          pendingAuthIsNew = isNew;
+                          getSharedPreferences(AUTH_PREFS, MODE_PRIVATE).edit()
+                              .putString("pending_token", token)
+                              .putBoolean("pending_is_new", isNew)
+                              .putLong("pending_ts", System.currentTimeMillis())
+                              .apply();
+                          if (getBridge() != null && getBridge().getWebView() != null) {
+                              getBridge().getWebView().postDelayed(() -> {
+                                  if (getBridge() != null && getBridge().getWebView() != null) {
+                                      getBridge().getWebView().evaluateJavascript(
+                                          "window.__ON_NATIVE_GOOGLE_AUTH__ && window.__ON_NATIVE_GOOGLE_AUTH__(" + org.json.JSONObject.quote(token) + "," + (isNew ? "true" : "false") + ");",
+                                          null
+                                      );
+                                  }
+                              }, 550);
+                          }
                       }
                   }
               }
@@ -790,7 +903,7 @@ jobs:
           }
           `;
           fs.writeFileSync(path.join(pkgDir, "MainActivity.java"), mainActJava);
-          console.log("Injected Native Android Background Service + Tutor Alarm Plugin.");
+          console.log("Injected Native Android Background Service + Tutor Alarm Plugin v6.4.");
           EOF
 
       - name: Thay toàn bộ Icon App Android bằng logo.png
@@ -821,9 +934,15 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          PASS="${KS_PASS:-BangChatGPT2026!}"
+          if [ -z "$KS_PASS" ]; then
+            PASS="$(openssl rand -hex 16)"
+          else
+            PASS="$KS_PASS"
+          fi
           ALIAS="${KEY_ALIAS:-chatgptkey}"
           KPASS="${KEY_PASS:-$PASS}"
+          echo "::add-mask::$PASS"
+          echo "::add-mask::$KPASS"
           echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
           echo "KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
           echo "KEY_PASS=$KPASS" >> "$GITHUB_ENV"
