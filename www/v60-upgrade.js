@@ -36,13 +36,33 @@
      1. GOOGLE OAUTH FOR APK (CHROME CUSTOM TABS + DEEP LINK) & WEB + RESET TOKEN URL
      ========================================================================= */
   window.__ON_NATIVE_GOOGLE_AUTH__ = async function (token, isNew = false) {
-    if (!token) return;
-    S.cfg.token = token;
-    await dbPut("kv", S.cfg).catch(() => {});
-    document.getElementById("web-landing")?.classList.remove("open");
-    await refreshSession();
-    haptic("ok");
-    showToast(isNew ? "Chào mừng bạn! Đã đăng nhập Google thành công" : "Đã đăng nhập bằng Google", "ok");
+    if (!token) return false;
+    try {
+      await (window.__APIAI_BOOT_READY__ || Promise.resolve());
+      if (typeof window.v65SetAuthStatus === "function") {
+        window.v65SetAuthStatus("loading", "Đang hoàn tất đăng nhập Google...");
+      }
+      S.cfg.token = token;
+      await dbPut("kv", S.cfg).catch(() => {});
+      document.getElementById("web-landing")?.classList.remove("open");
+      const ok = await refreshSession();
+      if (!ok || !S.user) {
+        if (typeof window.v65SetAuthStatus === "function") {
+          window.v65SetAuthStatus("error", "Không thể xác thực phiên Google. Vui lòng thử đăng nhập lại.");
+        }
+        return false;
+      }
+      if (typeof window.v65SetAuthStatus === "function") window.v65SetAuthStatus("clear", "");
+      haptic("ok");
+      showToast(isNew ? "Chào mừng bạn! Đã đăng nhập Google thành công" : "Đã đăng nhập bằng Google", "ok");
+      return true;
+    } catch (e) {
+      haptic("err");
+      const msg = e?.message || "Đăng nhập Google thất bại";
+      if (typeof window.v65SetAuthStatus === "function") window.v65SetAuthStatus("error", msg);
+      showToast(msg, "err");
+      return false;
+    }
   };
 
   // Capture ?reset_token or ?auth_token IMMEDIATELY at script load (never lost to boot race!)
@@ -53,7 +73,7 @@
       const isNew = sp.get("isNew") === "1";
       const resetToken = sp.get("reset_token") || "";
       const resetEmail = sp.get("email") || "";
-      if (resetToken) window.__SKIP_WEB_LANDING__ = true;
+      if (resetToken || authToken) window.__SKIP_WEB_LANDING__ = true;
       return { authToken, isNew, resetToken, resetEmail };
     } catch { return { authToken: "", isNew: false, resetToken: "", resetEmail: "" }; }
   })();
@@ -178,12 +198,14 @@
     V60.sessionExpiredNotified = true;
     S.cfg.token = "";
     S.user = null;
+    window.__SKIP_WEB_LANDING__ = true;
     dbPut("kv", S.cfg).catch(() => {});
     try { closeModal(); closeToolsSheet(); closeSettingsSheet(); toggleSidebar(false); } catch {}
     showKeyGate(false);
     showForcePwdGate(false);
+    document.getElementById("web-landing")?.classList.remove("open");
     showAuthGate(true);
-    showToast("Phiên đăng nhập đã hết hạn hoặc mật khẩu vừa thay đổi từ máy khác. Hãy đăng nhập lại.", "warn");
+    showToast("Phiên đăng nhập trên thiết bị này đã hết hạn hoặc bị thu hồi. Hãy đăng nhập lại.", "warn");
     setTimeout(() => { V60.sessionExpiredNotified = false; }, 3500);
   };
 

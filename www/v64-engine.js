@@ -1551,43 +1551,136 @@ Xuất lại <<<FILE_PATCH path="...">>>...<<<END_FILE_PATCH>>> đã khắc ph�
   /* =========================================================================
      PART 3: UNIFIED GOOGLE OAUTH ONE-TIME CODE EXCHANGE + NATIVE PULL + ADMIN DIAGNOSTICS
      ========================================================================= */
+  const _v65ProcessedCodes = new Set();
+
+  function v65ShowAuthBanner(kind, text) {
+    if (typeof window.v65SetAuthStatus === "function") {
+      window.v65SetAuthStatus(kind, text);
+      return;
+    }
+    const el = document.getElementById("v65-auth-status");
+    if (!el) return;
+    if (!text || kind === "clear") {
+      el.style.display = "none";
+      el.textContent = "";
+      el.className = "v65-auth-status";
+      return;
+    }
+    el.style.display = "block";
+    el.className = `v65-auth-status is-${kind}`;
+    el.textContent = text;
+  }
+
   async function exchangeOneTimeAuthCode(code, isNew = false) {
-    if (!code || V64.authCodeExchanging) return false;
+    const cleanCode = String(code || "").trim();
+    if (!cleanCode) return false;
+    if (_v65ProcessedCodes.has(cleanCode) || V64.authCodeExchanging) return false;
     V64.authCodeExchanging = true;
+    window.__V65_OAUTH_HANDLING__ = true;
+    _v65ProcessedCodes.add(cleanCode);
     try {
+      // Wait for boot() to load S.cfg (serverUrl + persistent deviceId) before exchanging!
+      await (window.__APIAI_BOOT_READY__ || Promise.resolve());
+      v65ShowAuthBanner("loading", "Đang xác thực mã đăng nhập Google...");
       showToast("Đang xác thực đăng nhập Google...");
+
       const r = await apiFetch("/auth/google/exchange", {
         method: "POST",
         auth: false,
-        body: { code, deviceId: S.cfg.deviceId || "dev-v64" }
+        body: {
+          code: cleanCode,
+          deviceId: S.cfg.deviceId || "dev-v65",
+          deviceName: typeof window.getClientDeviceLabel === "function" ? window.getClientDeviceLabel() : undefined,
+          platform: typeof window.getClientPlatform === "function" ? window.getClientPlatform() : (isNativeApk() ? "apk" : "web")
+        }
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.token) {
-        throw new Error(d.error || "Mã đăng nhập Google đã hết hạn. Vui lòng thử lại.");
+        _v65ProcessedCodes.delete(cleanCode);
+        throw new Error(d.error || `Mã đăng nhập Google không hợp lệ hoặc đã hết hạn (HTTP ${r.status}). Vui lòng thử lại.`);
       }
+
       S.cfg.token = d.token;
       await dbPut("kv", S.cfg).catch(() => {});
       document.getElementById("web-landing")?.classList.remove("open");
-      if (typeof showAuthGate === "function") showAuthGate(false);
-      await refreshSession();
+
+      // Ack native pending auth ONLY after token is secured locally
+      const nat = natPlugin();
+      if (isNativeApk() && nat && typeof nat.ackPendingAuth === "function") {
+        nat.ackPendingAuth({ kind: "auth" }).catch(() => {});
+      }
+
+      // Use user/models/system directly from exchange payload (zero wasted roundtrip, zero fake toast!)
+      if (d.user && typeof onSessionReady === "function") {
+        if (d.github && window.V65) window.V65.githubStatus = d.github;
+        if (d.sessionId && window.V65) window.V65.currentSessionId = d.sessionId;
+        await onSessionReady(d.user, d.models, d.system);
+      } else {
+        const ok = await refreshSession();
+        if (!ok || !S.user) {
+          throw new Error("Đã đổi mã Google nhưng không tải được thông tin phiên. Vui lòng kiểm tra kết nối mạng và thử lại.");
+        }
+      }
+
+      v65ShowAuthBanner("clear", "");
+      const manBtn = document.getElementById("btn-google-manual-code");
+      if (manBtn) manBtn.style.display = "none";
       haptic("ok");
-      showToast(d.isNew || isNew ? "Chào mừng bạn! Đăng nhập Google thành công" : "Đã đăng nhập bằng Google", "ok");
+      showToast(d.isNew || isNew ? "Chào mừng bạn! Đăng nhập Google thành công" : `Đã đăng nhập ${S.user?.email || "bằng Google"}`, "ok");
       return true;
     } catch (e) {
       haptic("err");
-      showToast(e.message || "Đăng nhập Google thất bại", "err");
+      const errMsg = e?.message || "Đăng nhập Google thất bại. Vui lòng thử lại.";
+      v65ShowAuthBanner("error", errMsg);
+      const manBtn = document.getElementById("btn-google-manual-code");
+      if (manBtn) manBtn.style.display = "block";
+      showToast(errMsg, "err");
       return false;
     } finally {
       V64.authCodeExchanging = false;
+      window.__V65_OAUTH_HANDLING__ = false;
     }
   }
+  window.v65ExchangeAuthCode = exchangeOneTimeAuthCode;
 
   window.__ON_NATIVE_GOOGLE_AUTH_CODE__ = function (code, isNew = false) {
-    if (code) exchangeOneTimeAuthCode(code, Boolean(isNew));
+    if (code) return exchangeOneTimeAuthCode(code, Boolean(isNew));
+    return Promise.resolve(false);
+  };
+
+  window.__ON_NATIVE_GOOGLE_AUTH_ERROR__ = function (errText) {
+    const msg = String(errText || "Đăng nhập Google không thành công. Vui lòng thử lại.").trim();
+    v65ShowAuthBanner("error", msg);
+    const manBtn = document.getElementById("btn-google-manual-code");
+    if (manBtn) manBtn.style.display = "block";
+    showToast(msg, "err");
+    const nat = natPlugin();
+    if (isNativeApk() && nat && typeof nat.ackPendingAuth === "function") {
+      nat.ackPendingAuth({ kind: "auth" }).catch(() => {});
+    }
+  };
+
+  window.__ON_NATIVE_GITHUB_CALLBACK__ = function (ok, login, error) {
+    if (typeof window.v65HandleGithubCallback === "function") {
+      window.v65HandleGithubCallback({ ok: Boolean(ok), login: String(login || ""), error: String(error || "") });
+    }
+    const nat = natPlugin();
+    if (isNativeApk() && nat && typeof nat.ackPendingAuth === "function") {
+      nat.ackPendingAuth({ kind: "github" }).catch(() => {});
+    }
   };
 
   window.v64PullNativeAuthCode = async function () {
-    // 1. Check URL ?auth_code= captured early in index.html
+    await (window.__APIAI_BOOT_READY__ || Promise.resolve());
+
+    // 1. Check URL ?auth_error= / ?auth_code= / ?auth_token= / ?github_linked= captured early in index.html
+    if (window.__V65_PENDING_AUTH_ERROR__) {
+      const err = window.__V65_PENDING_AUTH_ERROR__;
+      window.__V65_PENDING_AUTH_ERROR__ = "";
+      try { history.replaceState({}, document.title, window.location.pathname); } catch {}
+      window.__ON_NATIVE_GOOGLE_AUTH_ERROR__(err);
+      return;
+    }
     if (window.__V64_PENDING_AUTH_CODE__) {
       const code = window.__V64_PENDING_AUTH_CODE__;
       const isNew = Boolean(window.__V64_PENDING_AUTH_NEW__);
@@ -1596,23 +1689,66 @@ Xuất lại <<<FILE_PATCH path="...">>>...<<<END_FILE_PATCH>>> đã khắc ph�
       await exchangeOneTimeAuthCode(code, isNew);
       return;
     }
-    // 2. Check Native Android MainActivity / SharedPreferences pendingAuthCode
+    if (window.__V65_PENDING_AUTH_TOKEN__ && typeof window.__ON_NATIVE_GOOGLE_AUTH__ === "function") {
+      const tok = window.__V65_PENDING_AUTH_TOKEN__;
+      const isNew = Boolean(window.__V65_EARLY_PARAMS__?.isNew);
+      window.__V65_PENDING_AUTH_TOKEN__ = "";
+      try { history.replaceState({}, document.title, window.location.pathname); } catch {}
+      await window.__ON_NATIVE_GOOGLE_AUTH__(tok, isNew);
+      return;
+    }
+    if (window.__V65_EARLY_PARAMS__ && (window.__V65_EARLY_PARAMS__.ghLinked || window.__V65_EARLY_PARAMS__.ghError)) {
+      const gh = {
+        ok: Boolean(window.__V65_EARLY_PARAMS__.ghLinked),
+        login: window.__V65_EARLY_PARAMS__.ghLogin || "",
+        error: window.__V65_EARLY_PARAMS__.ghError || ""
+      };
+      window.__V65_EARLY_PARAMS__.ghLinked = false;
+      window.__V65_EARLY_PARAMS__.ghError = "";
+      try { history.replaceState({}, document.title, window.location.pathname); } catch {}
+      if (typeof window.v65HandleGithubCallback === "function") window.v65HandleGithubCallback(gh);
+    }
+
+    // 2. Non-destructive peek of Native Android MainActivity / SharedPreferences pending callbacks
     const nat = natPlugin();
-    if (isNativeApk() && nat && typeof nat.getPendingAuthCode === "function") {
-      try {
-        const res = await nat.getPendingAuthCode();
-        if (res?.code) {
-          await exchangeOneTimeAuthCode(res.code, Boolean(res.isNew));
-        } else if (res?.token && typeof window.__ON_NATIVE_GOOGLE_AUTH__ === "function") {
-          await window.__ON_NATIVE_GOOGLE_AUTH__(res.token, Boolean(res.isNew));
+    if (isNativeApk() && nat) {
+      const peekFn = typeof nat.peekPendingAuth === "function" ? nat.peekPendingAuth.bind(nat)
+        : (typeof nat.getPendingAuthCode === "function" ? nat.getPendingAuthCode.bind(nat) : null);
+      if (peekFn) {
+        try {
+          const res = await peekFn({ peek: true });
+          if (res?.code) {
+            window.__V65_AWAITING_APK_OAUTH__ = false;
+            await exchangeOneTimeAuthCode(res.code, Boolean(res.isNew));
+          } else if (res?.token && typeof window.__ON_NATIVE_GOOGLE_AUTH__ === "function") {
+            window.__V65_AWAITING_APK_OAUTH__ = false;
+            const ok = await window.__ON_NATIVE_GOOGLE_AUTH__(res.token, Boolean(res.isNew));
+            if (ok && typeof nat.ackPendingAuth === "function") nat.ackPendingAuth({ kind: "auth" }).catch(() => {});
+          } else if (res?.error) {
+            window.__V65_AWAITING_APK_OAUTH__ = false;
+            window.__ON_NATIVE_GOOGLE_AUTH_ERROR__(res.error);
+          } else if (!S.user && window.__V65_AWAITING_APK_OAUTH__ && (Date.now() - (window.__V65_APK_OAUTH_STARTED_AT__ || 0)) > 1500) {
+            window.__V65_AWAITING_APK_OAUTH__ = false;
+            v65ShowAuthBanner("error", "Chưa nhận được kết quả từ trình duyệt. Nếu trình duyệt chưa tự chuyển về app, hãy bấm 'Dán mã dự phòng' hoặc 'Thử đăng nhập lại'.");
+          }
+          if (res?.ghOk || res?.ghError) {
+            window.__ON_NATIVE_GITHUB_CALLBACK__(Boolean(res.ghOk), res.ghLogin || "", res.ghError || "");
+          }
+        } catch (bridgeErr) {
+          if (!S.user && window.__V65_AWAITING_APK_OAUTH__) {
+            window.__V65_AWAITING_APK_OAUTH__ = false;
+            v65ShowAuthBanner("error", "Không thể đọc kết quả từ trình duyệt. Hãy bấm 'Dán mã đăng nhập' bên dưới hoặc thử lại.");
+          }
         }
-      } catch {}
+      }
     }
   };
 
   // Unify triggerGoogleSignIn for BOTH Web and APK via /auth/google/start (Server Auth Code -> One-Time Code Exchange!)
   window.triggerGoogleSignIn = async function () {
     haptic("tap");
+    await (window.__APIAI_BOOT_READY__ || Promise.resolve());
+    v65ShowAuthBanner("loading", "Đang chuẩn bị kết nối Google...");
     let authCfg = window.V50?.publicAuthCfg || {};
     if (!authCfg.googleRedirectReady) {
       try {
@@ -1621,15 +1757,27 @@ Xuất lại <<<FILE_PATCH path="...">>>...<<<END_FILE_PATCH>>> đã khắc ph�
           window.V50.publicAuthCfg = await r.json();
           authCfg = window.V50.publicAuthCfg;
         }
-      } catch {}
+      } catch (e) {
+        v65ShowAuthBanner("error", "Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra mạng và thử lại.");
+        showToast("Lỗi kết nối máy chủ: " + (e?.message || ""), "err");
+        return;
+      }
     }
     const base = typeof getApiBase === "function" ? getApiBase() : "";
     if (!base || !authCfg.googleRedirectReady) {
+      v65ShowAuthBanner("error", "Đăng nhập bằng Google hiện đang tạm bảo trì. Bạn vui lòng đăng nhập bằng Email và Mật khẩu.");
       showToast("Đăng nhập bằng Google hiện đang tạm bảo trì. Vui lòng đăng nhập bằng Email và Mật khẩu.", "warn");
       return;
     }
+    const devId = encodeURIComponent(S.cfg.deviceId || "dev-v65");
+    const devName = encodeURIComponent(typeof window.getClientDeviceLabel === "function" ? window.getClientDeviceLabel() : (isNativeApk() ? "Android APK" : "Web"));
     if (isNativeApk()) {
-      const startUrl = `${base}/auth/google/start?platform=apk&deviceId=${encodeURIComponent(S.cfg.deviceId || "dev-apk")}`;
+      window.__V65_AWAITING_APK_OAUTH__ = true;
+      window.__V65_APK_OAUTH_STARTED_AT__ = Date.now();
+      const manBtn = document.getElementById("btn-google-manual-code");
+      if (manBtn) manBtn.style.display = "block";
+      v65ShowAuthBanner("loading", "Đang mở trình duyệt chọn tài khoản Google... Sau khi xác nhận, ứng dụng sẽ tự đăng nhập.");
+      const startUrl = `${base}/auth/google/start?platform=apk&deviceId=${devId}&deviceName=${devName}`;
       const nat = natPlugin();
       if (nat && typeof nat.openExternalAuth === "function") {
         nat.openExternalAuth({ url: startUrl }).catch(() => { window.open(startUrl, "_system"); });
@@ -1640,7 +1788,7 @@ Xuất lại <<<FILE_PATCH path="...">>>...<<<END_FILE_PATCH>>> đã khắc ph�
       return;
     }
     const origin = encodeURIComponent(window.location.origin);
-    window.location.href = `${base}/auth/google/start?platform=web&deviceId=${encodeURIComponent(S.cfg.deviceId || "dev-web")}&origin=${origin}`;
+    window.location.href = `${base}/auth/google/start?platform=web&deviceId=${devId}&deviceName=${devName}&origin=${origin}`;
   };
 
   // Admin 1-Tap Diagnostics Button in Billing Tab
@@ -2208,6 +2356,8 @@ Xuất lại <<<FILE_PATCH path="...">>>...<<<END_FILE_PATCH>>> đã khắc ph�
   window.logoutUser = function () {
     window.v64CleanupTimers(true);
     stopEffortLoop();
+    _v65ProcessedCodes.clear();
+    window.__V65_AWAITING_APK_OAUTH__ = false;
     if (typeof _origLogoutV64 === "function") return _origLogoutV64();
   };
 
@@ -2249,15 +2399,37 @@ Xuất lại <<<FILE_PATCH path="...">>>...<<<END_FILE_PATCH>>> đã khắc ph�
     window.v64SyncBoostUi();
     window.v64SyncModelPill();
 
-    // Pull pending OAuth code (URL or Native Android SharedPreferences)
-    setTimeout(() => window.v64PullNativeAuthCode(), 220);
+    // Pull pending OAuth/GitHub callbacks cleanly right after boot() initializes S.cfg
+    (window.__APIAI_BOOT_READY__ || Promise.resolve()).then(() => {
+      window.v64PullNativeAuthCode();
+    });
 
     // Check APK update silently on native APK
     if (isNativeApk()) {
       setTimeout(() => window.checkAppUpdate(true), 3200);
     }
 
-    // Re-pull pending OAuth code whenever app resumes from Chrome Custom Tabs
+    // Listen to native Capacitor retained events (oauthCallback & githubCallback) from ApiAiBackgroundPlugin
+    const nat = natPlugin();
+    if (isNativeApk() && nat && typeof nat.addListener === "function") {
+      try {
+        nat.addListener("oauthCallback", ev => {
+          if (ev?.code) exchangeOneTimeAuthCode(ev.code, Boolean(ev.isNew));
+          else if (ev?.token && typeof window.__ON_NATIVE_GOOGLE_AUTH__ === "function") {
+            window.__ON_NATIVE_GOOGLE_AUTH__(ev.token, Boolean(ev.isNew)).then(ok => {
+              if (ok && typeof nat.ackPendingAuth === "function") nat.ackPendingAuth({ kind: "auth" }).catch(() => {});
+            });
+          } else if (ev?.error) {
+            window.__ON_NATIVE_GOOGLE_AUTH_ERROR__(ev.error);
+          }
+        });
+        nat.addListener("githubCallback", ev => {
+          window.__ON_NATIVE_GITHUB_CALLBACK__(Boolean(ev?.ok), ev?.login || "", ev?.error || "");
+        });
+      } catch {}
+    }
+
+    // Re-pull pending OAuth/GitHub code whenever app resumes from Brave/Chrome Custom Tabs
     window.addEventListener("focus", () => window.v64PullNativeAuthCode());
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) window.v64PullNativeAuthCode();

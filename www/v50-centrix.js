@@ -132,10 +132,13 @@
 
   function initGoogleIdentitySdk() {
     const cid = (V50.publicAuthCfg?.googleClientId || "").trim();
+    const redirectReady = Boolean(V50.publicAuthCfg?.googleRedirectReady);
     const wrap = document.getElementById("google-gsi-btn");
     const fb = document.getElementById("btn-google-fallback");
-    if (!cid || isNativeApk() || !window.google?.accounts?.id || !wrap) {
-      if (wrap) wrap.style.display = "none";
+    // v6.5: When unified Server Auth Code redirect is ready, ALWAYS use #btn-google-fallback -> triggerGoogleSignIn()
+    // so Web first-login, logout, and re-login (same or different Google account) never stall on GSI iframe/auto-select state.
+    if (!cid || redirectReady || isNativeApk() || !window.google?.accounts?.id || !wrap) {
+      if (wrap) { wrap.innerHTML = ""; wrap.style.display = "none"; }
       if (fb) fb.style.display = "inline-flex";
       return;
     }

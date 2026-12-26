@@ -187,6 +187,38 @@ function handleSecretLogoTap() {
   }
 }
 
+let _resolveApiaiBootReady = null;
+window.__APIAI_BOOT_READY__ = new Promise(resolve => { _resolveApiaiBootReady = resolve; });
+
+function getClientPlatform() {
+  return window.Capacitor?.isNativePlatform?.() ? "apk" : "web";
+}
+function getClientDeviceLabel() {
+  if (getClientPlatform() === "apk") return "Android APK";
+  const ua = navigator.userAgent || "";
+  const browser = /Brave/i.test(ua) ? "Brave"
+    : /Edg\//i.test(ua) ? "Edge"
+    : /Firefox\//i.test(ua) ? "Firefox"
+    : /Chrome\//i.test(ua) ? "Chrome"
+    : /Safari\//i.test(ua) ? "Safari" : "Web";
+  const os = /Android/i.test(ua) ? "Android"
+    : /iPhone|iPad|iPod/i.test(ua) ? "iOS"
+    : /Windows/i.test(ua) ? "Windows"
+    : /Mac OS X|Macintosh/i.test(ua) ? "macOS"
+    : /Linux/i.test(ua) ? "Linux" : "Browser";
+  return `${browser} - ${os}`.replace(/[^\x20-\x7E]/g, "").slice(0, 60);
+}
+window.getClientPlatform = getClientPlatform;
+window.getClientDeviceLabel = getClientDeviceLabel;
+
+function ensureStableDeviceId(existingId) {
+  let lsId = "";
+  try { lsId = localStorage.getItem("apiai_device_id_v1") || ""; } catch {}
+  const chosen = existingId || lsId || ("dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
+  try { localStorage.setItem("apiai_device_id_v1", chosen); } catch {}
+  return chosen;
+}
+
 async function boot() {
   await openDB();
   const saved = await dbGet("kv", "cfg");
@@ -204,11 +236,15 @@ async function boot() {
     };
   }
   if (!S.cfg.serverUrl && META.workerUrl) S.cfg.serverUrl = META.workerUrl;
-  if (!S.cfg.deviceId) S.cfg.deviceId = "dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  S.cfg.deviceId = ensureStableDeviceId(S.cfg.deviceId);
   // Migrate legacy chemistry selectedModel IDs cleanly
   const legacyMap = { hydrogen: "gpt-6-luna", neon: "gpt-6.2-sol", carbon: "gpt-6.2-astra" };
   if (legacyMap[S.cfg.selectedModel]) S.cfg.selectedModel = legacyMap[S.cfg.selectedModel];
   await dbPut("kv", S.cfg);
+  if (typeof _resolveApiaiBootReady === "function") {
+    _resolveApiaiBootReady(S.cfg);
+    _resolveApiaiBootReady = null;
+  }
 
   const storedSkills = await dbAll("skills");
   for (const bsk of (Array.isArray(window.BUILTIN_SKILLS_PACK) ? window.BUILTIN_SKILLS_PACK : [])) {
@@ -243,8 +279,15 @@ async function boot() {
     if (S.tutors.some(t => t.id === tid)) openTutorWorkspace(tid);
   };
 
-  if (!S.cfg.token || !S.cfg.serverUrl) showAuthGate(true);
-  else await refreshSession();
+  const hasPendingOAuth = Boolean(window.__V64_PENDING_AUTH_CODE__ || window.__V65_PENDING_AUTH_TOKEN__ || window.__V65_OAUTH_HANDLING__);
+  if (!S.cfg.token || !S.cfg.serverUrl) {
+    showAuthGate(true);
+    if (hasPendingOAuth && typeof window.v65SetAuthStatus === "function") {
+      window.v65SetAuthStatus("loading", "Đang hoàn tất đăng nhập Google...");
+    }
+  } else {
+    await refreshSession();
+  }
   setTimeout(() => checkAppUpdate(true), 3500);
 }
 
@@ -270,10 +313,16 @@ function getApiBase() { return (S.cfg.serverUrl || "").trim().replace(/\/+$/, ""
 async function apiFetch(path, { method = "GET", body = null, auth = true, signal = null } = {}) {
   const base = getApiBase();
   if (!base) throw new Error("Không thể kết nối máy chủ. Vui lòng thử lại sau.");
-  const headers = { "Content-Type": "application/json", "X-Device-Id": S.cfg.deviceId };
+  const devId = S.cfg.deviceId || ensureStableDeviceId("");
+  const headers = {
+    "Content-Type": "application/json",
+    "X-Device-Id": devId,
+    "X-Device-Name": getClientDeviceLabel(),
+    "X-Client-Platform": getClientPlatform()
+  };
   if (auth && S.cfg.token) headers["Authorization"] = `Bearer ${S.cfg.token}`;
   const res = await fetch(`${base}${path}`, { method, headers, body: body ? JSON.stringify(body) : null, signal });
-  if (res.status === 401 && auth && S.cfg.token && path !== "/auth/change-password") {
+  if (res.status === 401 && auth && S.cfg.token && path !== "/auth/change-password" && path !== "/auth/logout") {
     if (typeof window.v60HandleSessionExpired === "function") window.v60HandleSessionExpired();
   }
   return res;
@@ -326,38 +375,53 @@ function applySystemMeta(sys) {
 async function submitRegister() {
   haptic("tap");
   const email = document.getElementById("rg-email").value.trim(), password = document.getElementById("rg-pass").value, confirmPassword = document.getElementById("rg-pass2").value;
-  if (!email || !password || !confirmPassword) return showToast("Nhập đầy đủ Email và Mật khẩu");
-  if (password !== confirmPassword) return showToast("Nhập lại mật khẩu không khớp");
+  if (!email || !password || !confirmPassword) return showToast("Nhập đầy đủ Email và Mật khẩu", "warn");
+  if (password !== confirmPassword) return showToast("Nhập lại mật khẩu không khớp", "warn");
   try {
-    const r = await apiFetch("/auth/register", { method: "POST", auth: false, body: { email, password, confirmPassword, deviceId: S.cfg.deviceId } });
-    const data = await r.json(); if (!r.ok) throw new Error(data.error || "Đăng ký thất bại");
+    const r = await apiFetch("/auth/register", { method: "POST", auth: false, body: { email, password, confirmPassword, deviceId: S.cfg.deviceId, deviceName: getClientDeviceLabel(), platform: getClientPlatform() } });
+    const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(data.error || `Đăng ký thất bại (HTTP ${r.status})`);
     S.cfg.token = data.token; await dbPut("kv", S.cfg);
     await onSessionReady(data.user, data.models, data.system);
-    haptic("ok"); showToast("Đăng ký thành công, vui lòng nhập Key");
-  } catch (e) { haptic("err"); showToast(e.message); }
+    haptic("ok"); showToast("Đăng ký thành công, vui lòng nhập Key", "ok");
+  } catch (e) { haptic("err"); showToast(e.message, "err"); }
 }
 async function submitLogin() {
   haptic("tap");
   const email = document.getElementById("lg-email").value.trim(), password = document.getElementById("lg-pass").value;
-  if (!email || !password) return showToast("Nhập Email và Mật khẩu");
+  if (!email || !password) return showToast("Nhập Email và Mật khẩu", "warn");
   try {
-    const r = await apiFetch("/auth/login", { method: "POST", auth: false, body: { email, password, deviceId: S.cfg.deviceId } });
-    const data = await r.json(); if (!r.ok) throw new Error(data.error || "Đăng nhập thất bại");
+    const r = await apiFetch("/auth/login", { method: "POST", auth: false, body: { email, password, deviceId: S.cfg.deviceId, deviceName: getClientDeviceLabel(), platform: getClientPlatform() } });
+    const data = await r.json().catch(() => ({})); if (!r.ok) throw new Error(data.error || `Đăng nhập thất bại (HTTP ${r.status})`);
     S.cfg.token = data.token; await dbPut("kv", S.cfg);
     await onSessionReady(data.user, data.models, data.system);
-    haptic("ok"); showToast(`Đã đăng nhập ${data.user.email}`);
-  } catch (e) { haptic("err"); showToast(e.message); }
+    haptic("ok"); showToast(`Đã đăng nhập ${data.user.email}`, "ok");
+  } catch (e) { haptic("err"); showToast(e.message, "err"); }
 }
 async function refreshSession() {
   try {
     const r = await apiFetch("/auth/me");
-    const data = await r.json();
+    const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      if (r.status === 401 || r.status === 403) { showToast(data.error || "Đăng nhập lại"); S.cfg.token = ""; await dbPut("kv", S.cfg); showAuthGate(true); return; }
-      throw new Error(data.error);
+      if (r.status === 401 || r.status === 403) {
+        showToast(data.error || "Đăng nhập lại", "warn");
+        S.cfg.token = "";
+        S.user = null;
+        await dbPut("kv", S.cfg);
+        window.__SKIP_WEB_LANDING__ = true;
+        showAuthGate(true);
+        return false;
+      }
+      throw new Error(data.error || `HTTP ${r.status}`);
     }
+    if (data.github && window.V65) window.V65.githubStatus = data.github;
+    if (data.sessionId && window.V65) window.V65.currentSessionId = data.sessionId;
     await onSessionReady(data.user, data.models, data.system);
-  } catch (e) { showToast(e.message); if (!S.user) showAuthGate(true); }
+    return true;
+  } catch (e) {
+    showToast(e.message || "Không thể kết nối máy chủ", "err");
+    if (!S.user) showAuthGate(true);
+    return false;
+  }
 }
 async function onSessionReady(user, models, system) {
   S.user = user;
@@ -368,6 +432,7 @@ async function onSessionReady(user, models, system) {
     const firstOk = S.models.find(x => x.allowed && x.id !== "auto") || S.models.find(x => x.allowed) || S.models[0];
     if (firstOk) { S.cfg.selectedModel = firstOk.id; dbPut("kv", S.cfg); }
   }
+  if (typeof window.v65SetAuthStatus === "function") window.v65SetAuthStatus("clear", "");
   showAuthGate(false);
   applySystemMeta(system);
   const mustChg = Boolean(user.mustChangePassword) && user.role !== "admin";
@@ -380,6 +445,7 @@ async function onSessionReady(user, models, system) {
   renderMemoryBar();
   renderMessages();
   if (user.role === "admin") loadAdminData(true);
+  if (typeof window.v65OnSessionReady === "function") window.v65OnSessionReady(user);
 }
 async function submitActivateKey() {
   haptic("tap");
@@ -418,8 +484,30 @@ async function submitForgotPassword() {
   } catch (e) { haptic("err"); showToast(e.message); }
 }
 async function logoutUser() {
-  haptic("tap"); S.cfg.token = ""; S.user = null; S.chats = []; S.memories = []; S.activeChatId = null;
-  await dbPut("kv", S.cfg); showKeyGate(false); showForcePwdGate(false); document.getElementById("maint-gate").classList.remove("open"); showAuthGate(true); showToast("Đã đăng xuất");
+  haptic("tap");
+  // Revoke ONLY this device's server session so companion devices (Web/APK) stay logged in!
+  if (S.cfg.token && getApiBase()) {
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const tmr = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+      await apiFetch("/auth/logout", { method: "POST", body: {}, signal: ctrl?.signal }).catch(() => {});
+      if (tmr) clearTimeout(tmr);
+    } catch {}
+  }
+  try { window.google?.accounts?.id?.disableAutoSelect?.(); } catch {}
+  S.cfg.token = ""; S.user = null; S.chats = []; S.memories = []; S.activeChatId = null;
+  if (window.V60) window.V60.sessionExpiredNotified = false;
+  if (window.V64) window.V64.authCodeExchanging = false;
+  if (window.V65) { window.V65.githubStatus = null; window.V65.currentSessionId = null; }
+  window.__SKIP_WEB_LANDING__ = true;
+  await dbPut("kv", S.cfg);
+  showKeyGate(false);
+  showForcePwdGate(false);
+  document.getElementById("maint-gate")?.classList.remove("open");
+  document.getElementById("web-landing")?.classList.remove("open");
+  if (typeof window.v65SetAuthStatus === "function") window.v65SetAuthStatus("clear", "");
+  showAuthGate(true);
+  showToast("Đã đăng xuất khỏi thiết bị này");
 }
 function openServerUrlModal() {
   openModal(`
@@ -511,7 +599,26 @@ async function pullCloudData() {
       apiFetch("/sync/skills"),
       apiFetch("/sync/mcp")
     ]);
-    if (rc.ok) S.chats = ((await rc.json()).chats || []).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    if (rc.ok) {
+      const remoteChats = ((await rc.json()).chats || []);
+      const localMap = new Map((S.chats || []).map(c => [c.id, c]));
+      const mergedMap = new Map();
+      for (const rcItem of remoteChats) {
+        const loc = localMap.get(rcItem.id);
+        const isStreamingLocal = Boolean(S.activeRuns && S.activeRuns.has && S.activeRuns.has(rcItem.id));
+        if (loc && (isStreamingLocal || (loc.updatedAt || 0) > (rcItem.updatedAt || 0))) {
+          mergedMap.set(rcItem.id, loc);
+        } else {
+          mergedMap.set(rcItem.id, rcItem);
+        }
+      }
+      for (const [lid, loc] of localMap.entries()) {
+        if (!mergedMap.has(lid) && ((S.activeRuns && S.activeRuns.has && S.activeRuns.has(lid)) || lid === S.activeChatId)) {
+          mergedMap.set(lid, loc);
+        }
+      }
+      S.chats = Array.from(mergedMap.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    }
     if (rm.ok) S.memories = (await rm.json()).memories || [];
     if (rx.ok) {
       for (const c of ((await rx.json()).contexts || [])) await dbPut("contexts", c);

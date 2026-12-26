@@ -83,7 +83,7 @@ const DEFAULT_CONFIG = {
     classic: {
       daily_msgs: 25,
       daily_tokens: 35000,
-      max_devices: 1,
+      max_devices: 2,
       allowed_models: ["auto", "gpt-6-luna"],
       allow_hd_vision: false,
       allow_image_gen: false,
@@ -97,7 +97,7 @@ const DEFAULT_CONFIG = {
     pro: {
       daily_msgs: 180,
       daily_tokens: 350000,
-      max_devices: 2,
+      max_devices: 3,
       allowed_models: ["auto", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"],
       allow_hd_vision: true,
       allow_image_gen: true,
@@ -111,7 +111,7 @@ const DEFAULT_CONFIG = {
     pro_max: {
       daily_msgs: 500,
       daily_tokens: 1200000,
-      max_devices: 3,
+      max_devices: 5,
       allowed_models: ["auto", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "claude-sonnet-5", "claude-opus-5-5"],
       allow_hd_vision: true,
       allow_image_gen: true,
@@ -125,7 +125,7 @@ const DEFAULT_CONFIG = {
     ultra: {
       daily_msgs: 2000,
       daily_tokens: 5000000,
-      max_devices: 5,
+      max_devices: 8,
       allowed_models: ["auto", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "claude-sonnet-5", "claude-opus-5-5", "claude-fable-5-1"],
       allow_hd_vision: true,
       allow_image_gen: true,
@@ -156,6 +156,11 @@ const DEFAULT_CONFIG = {
     api_key: ""
   },
   google_oauth: {
+    enabled: true,
+    client_id: "",
+    client_secret: ""
+  },
+  github_oauth: {
     enabled: true,
     client_id: "",
     client_secret: ""
@@ -226,8 +231,8 @@ function cors(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Device-Id",
-    "Access-Control-Expose-Headers": "X-Provider-Id, X-Provider-Name, X-Key-Index, X-Key-Slot, X-Used-Model, X-Cost-Multiplier, X-Thinking-Level, X-Daily-Msgs, X-Daily-Limit, X-Daily-Tokens, X-Daily-Token-Limit, X-Bonus-Tokens, X-Fallback-Used",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Device-Id, X-Device-Name, X-Client-Platform",
+    "Access-Control-Expose-Headers": "X-Provider-Id, X-Provider-Name, X-Key-Index, X-Key-Slot, X-Used-Model, X-Cost-Multiplier, X-Thinking-Level, X-Daily-Msgs, X-Daily-Limit, X-Daily-Tokens, X-Daily-Token-Limit, X-Bonus-Tokens, X-Fallback-Used, X-Session-Id",
     ...extra
   };
 }
@@ -460,6 +465,194 @@ function randomCode(len = 8) {
   let out = ""; for (const x of arr) out += chars[x % chars.length]; return out;
 }
 
+/* ===== v6.5 CRYPTO AT REST (AES-256-GCM), UTF-8 BASE64 & MULTI-DEVICE SESSION MANAGER ===== */
+function fromHex(hex) {
+  const clean = String(hex || "").trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(String(str ?? ""));
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+function base64ToUtf8(b64) {
+  const bin = atob(String(b64 || "").replace(/\s+/g, ""));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+async function deriveAesKey(secret, purpose = "github-tok-enc-v1") {
+  const mat = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${purpose}:${secret}`));
+  return crypto.subtle.importKey("raw", mat, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+async function encryptSecretAtRest(plaintext, secret) {
+  const key = await deriveAesKey(secret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(String(plaintext || "")));
+  return `v1:${toHex(iv)}:${toHex(ct)}`;
+}
+async function decryptSecretAtRest(encoded, secret) {
+  const raw = String(encoded || "").trim();
+  if (!raw.startsWith("v1:")) return "";
+  const parts = raw.split(":");
+  if (parts.length !== 3) return "";
+  try {
+    const key = await deriveAesKey(secret);
+    const iv = fromHex(parts[1]);
+    const ct = fromHex(parts[2]);
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+    return new TextDecoder().decode(pt);
+  } catch { return ""; }
+}
+
+function sanitizeRepoPath(rawPath) {
+  const p = String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!p || p.length > 260) return null;
+  if (/[\x00-\x1f\x7f]/.test(p)) return null;
+  const segs = p.split("/");
+  for (const s of segs) {
+    if (!s || s === "." || s === ".." || s.toLowerCase() === ".git") return null;
+  }
+  return segs.join("/");
+}
+
+function maskIpHint(ip) {
+  const s = String(ip || "").trim();
+  if (!s || s === "unknown") return "";
+  if (s.includes(".")) {
+    const p = s.split(".");
+    return p.length === 4 ? `${p[0]}.${p[1]}.*.*` : s.slice(0, 16);
+  }
+  return s.slice(0, 14) + "…";
+}
+
+function inferDeviceLabelFromUa(ua, platform = "web") {
+  const s = String(ua || "");
+  if (platform === "apk") {
+    const m = s.match(/Android\s+([0-9.]+);\s*([^;)]+)/i);
+    if (m && m[2] && !/^K$/i.test(m[2].trim())) return `Android APK · ${m[2].trim().slice(0, 26)}`;
+    return "Android APK · API AI";
+  }
+  const browser = /Brave/i.test(s) ? "Brave"
+    : (/Edg\//i.test(s) ? "Edge"
+      : (/Chrome\//i.test(s) ? "Chrome"
+        : (/Firefox\//i.test(s) ? "Firefox"
+          : (/Safari\//i.test(s) ? "Safari" : "Trình duyệt Web"))));
+  const os = /Android/i.test(s) ? "Android"
+    : (/iPhone|iPad|iOS/i.test(s) ? "iOS"
+      : (/Windows/i.test(s) ? "Windows"
+        : (/Macintosh|Mac OS/i.test(s) ? "macOS"
+          : (/Linux/i.test(s) ? "Linux" : "Web"))));
+  return `${browser} · ${os}`;
+}
+
+function extractClientDeviceMeta(request, body = {}, fallbackDeviceId = "") {
+  const rawDev = String(body.deviceId || request.headers.get("X-Device-Id") || fallbackDeviceId || "").trim().slice(0, 80);
+  const deviceId = rawDev || ("dev-" + randomCode(10).toLowerCase());
+  const rawPlat = String(body.platform || request.headers.get("X-Client-Platform") || "").trim().toLowerCase();
+  const ua = String(request.headers.get("User-Agent") || "").slice(0, 180);
+  const platform = (rawPlat === "apk" || deviceId.startsWith("dev-apk")) ? "apk" : "web";
+  const rawName = String(body.deviceName || request.headers.get("X-Device-Name") || "").trim().slice(0, 60);
+  const deviceName = rawName || inferDeviceLabelFromUa(ua, platform);
+  const ipHint = maskIpHint(getClientIp(request));
+  return { deviceId, deviceName, platform, userAgent: ua, ipHint };
+}
+
+function getEffectiveMaxConcurrentSessions(user, lic) {
+  if (user?.role === "admin") return 99;
+  // v6.5 guarantee: EVERY tier supports at least 2 concurrent devices (Web + Android APK simultaneously!)
+  return Math.max(2, Math.min(20, safeInt(lic?.maxDevices ?? lic?.limits?.max_devices, 3, 2)));
+}
+
+async function createOrRefreshUserSession(db, env, user, lic, meta) {
+  const now = Date.now();
+  const expiresAt = now + 30 * 86400000;
+  const maxSess = getEffectiveMaxConcurrentSessions(user, lic);
+  const devId = String(meta?.deviceId || "dev-unknown").slice(0, 80);
+  const devName = String(meta?.deviceName || inferDeviceLabelFromUa(meta?.userAgent, meta?.platform)).slice(0, 60);
+  const platform = meta?.platform === "apk" ? "apk" : "web";
+  const ua = String(meta?.userAgent || "").slice(0, 180);
+  const ipHint = String(meta?.ipHint || "").slice(0, 32);
+
+  // Clean up expired sessions silently
+  await db.prepare("DELETE FROM user_sessions WHERE email = ? AND expires_at <= ?").bind(user.email, now).run().catch(() => {});
+
+  // Reuse existing active session for the SAME device_id so re-login never bloats slots!
+  let existing = await db.prepare("SELECT id FROM user_sessions WHERE email = ? AND device_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC LIMIT 1")
+    .bind(user.email, devId, now).first().catch(() => null);
+
+  let sid = existing?.id || ("ses-" + now.toString(36) + "-" + randomCode(8).toLowerCase());
+  if (existing) {
+    await db.prepare("UPDATE user_sessions SET device_name = ?, platform = ?, user_agent = ?, ip_hint = ?, last_seen_at = ?, expires_at = ? WHERE id = ?")
+      .bind(devName, platform, ua, ipHint, now, expiresAt, sid).run();
+  } else {
+    // Enforce concurrent cap smoothly using LRU eviction (ONLY evicts oldest inactive session if over cap)
+    const activeRes = await db.prepare("SELECT id, device_id FROM user_sessions WHERE email = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at ASC")
+      .bind(user.email, now).all().catch(() => ({ results: [] }));
+    const activeList = activeRes.results || [];
+    if (activeList.length >= maxSess) {
+      const toEvict = activeList.slice(0, activeList.length - maxSess + 1);
+      for (const oldS of toEvict) {
+        await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE id = ?").bind(now, oldS.id).run().catch(() => {});
+      }
+    }
+    await db.prepare("INSERT INTO user_sessions (id, email, device_id, device_name, platform, user_agent, ip_hint, created_at, last_seen_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+      .bind(sid, user.email, devId, devName, platform, ua, ipHint, now, now, expiresAt).run();
+  }
+
+  // Keep legacy users.device_ids synced for Admin overview counters
+  try {
+    const curActive = await db.prepare("SELECT DISTINCT device_id FROM user_sessions WHERE email = ? AND revoked_at IS NULL AND expires_at > ?").bind(user.email, now).all();
+    const devIds = (curActive.results || []).map(r => r.device_id).filter(Boolean);
+    await db.prepare("UPDATE users SET device_ids = ? WHERE email = ?").bind(JSON.stringify(devIds), user.email).run();
+    user.device_ids = JSON.stringify(devIds);
+  } catch {}
+
+  const jwtSecret = await getJwtSecret(db, env);
+  const token = await signToken({
+    email: user.email,
+    role: user.role,
+    pwdVer: user.pwd_version,
+    sid,
+    deviceId: devId,
+    iat: now,
+    exp: expiresAt
+  }, jwtSecret);
+  return { token, sessionId: sid, deviceId: devId };
+}
+
+async function githubApiFetch(token, apiPath, opts = {}) {
+  const url = apiPath.startsWith("https://") ? apiPath : `https://api.github.com${apiPath}`;
+  const headers = {
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "API-AI-v6.5",
+    "X-GitHub-Api-Version": "2022-11-28",
+    ...(opts.headers || {})
+  };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+  return fetch(url, {
+    method: opts.method || "GET",
+    headers,
+    body: opts.body ? (typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body)) : undefined
+  });
+}
+
+async function getDecryptedGithubLink(db, env, email) {
+  const row = await db.prepare("SELECT * FROM user_github_links WHERE email = ?").bind(email).first().catch(() => null);
+  if (!row || !row.token_enc) return null;
+  const secret = await getJwtSecret(db, env);
+  const token = await decryptSecretAtRest(row.token_enc, secret);
+  if (!token) return null;
+  return { ...row, token };
+}
+
 async function ensureSchema(db, env = {}) {
   if (schemaReady) return;
   const stmts = [
@@ -493,7 +686,10 @@ async function ensureSchema(db, env = {}) {
     `CREATE TABLE IF NOT EXISTS background_jobs (id TEXT PRIMARY KEY, email TEXT NOT NULL, chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', model_label TEXT DEFAULT '', thinking TEXT DEFAULT '', content TEXT DEFAULT '', error TEXT DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS provider_route_stats (route_key TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, ok_count INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0, consec_fails INTEGER NOT NULL DEFAULT 0, last_status INTEGER NOT NULL DEFAULT 0, last_error TEXT DEFAULT '', cooldown_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS oauth_exchange_codes (code_hash TEXT PRIMARY KEY, email TEXT NOT NULL, device_id TEXT NOT NULL DEFAULT 'dev-unknown', is_new INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL, blocked_until INTEGER NOT NULL DEFAULT 0)`
+    `CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL, blocked_until INTEGER NOT NULL DEFAULT 0)`,
+    `CREATE TABLE IF NOT EXISTS user_sessions (id TEXT PRIMARY KEY, email TEXT NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT 'Thiết bị không tên', platform TEXT NOT NULL DEFAULT 'web', user_agent TEXT DEFAULT '', ip_hint TEXT DEFAULT '', created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER DEFAULT NULL)`,
+    `CREATE INDEX IF NOT EXISTS idx_user_sessions_email ON user_sessions(email, revoked_at, last_seen_at)`,
+    `CREATE TABLE IF NOT EXISTS user_github_links (email TEXT PRIMARY KEY, github_id TEXT DEFAULT '', github_login TEXT NOT NULL, github_name TEXT DEFAULT '', avatar_url TEXT DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'pat', scopes TEXT DEFAULT '', token_enc TEXT NOT NULL, selected_repo TEXT DEFAULT '', selected_branch TEXT DEFAULT '', connected_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`
   ];
   for (const sql of stmts) await db.prepare(sql).run();
 
@@ -517,6 +713,7 @@ async function ensureSchema(db, env = {}) {
     `ALTER TABLE users ADD COLUMN first_purchase_used INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN last_plan_paid_vnd INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN last_plan_days INTEGER NOT NULL DEFAULT 30`,
+    `ALTER TABLE users ADD COLUMN sessions_revoked_before INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE payment_orders ADD COLUMN price_locked_until INTEGER`,
     `ALTER TABLE payment_orders ADD COLUMN promo_note TEXT DEFAULT ''`,
     `ALTER TABLE payment_orders ADD COLUMN proration_credit_vnd INTEGER NOT NULL DEFAULT 0`,
@@ -785,6 +982,7 @@ async function getConfig(db, env) {
         },
         search_config: { ...DEFAULT_CONFIG.search_config, ...(p.search_config || {}) },
         google_oauth: { ...DEFAULT_CONFIG.google_oauth, ...(p.google_oauth || {}) },
+        github_oauth: { ...DEFAULT_CONFIG.github_oauth, ...(p.github_oauth || {}) },
         email_config: { ...DEFAULT_CONFIG.email_config, ...(p.email_config || {}) },
         holiday_promo: { ...DEFAULT_CONFIG.holiday_promo, ...(p.holiday_promo || {}) },
         composio_config: { ...DEFAULT_CONFIG.composio_config, ...(p.composio_config || {}) },
@@ -850,7 +1048,7 @@ function buildVisibleModelsForUser(user, lic, cfg) {
 
 async function evaluateUserLicense(db, user, cfg) {
   const fallbackClassic = sanitizeTierLimit(cfg.tier_limits?.classic, DEFAULT_CONFIG.tier_limits.classic, "classic");
-  if (!user) return { active: false, reason: "NO_USER", keyTier: "classic", limits: fallbackClassic };
+  if (!user) return { active: false, reason: "NO_USER", keyTier: "classic", maxDevices: 2, limits: fallbackClassic };
   if (user.role === "admin") {
     return {
       active: true,
@@ -888,12 +1086,12 @@ async function evaluateUserLicense(db, user, cfg) {
         planType: "trial",
         planLabel: "Trial · Dùng thử",
         expiresAt: Number(user.trial_expires_at),
-        maxDevices: 2,
+        maxDevices: 3,
         limits: {
           daily_msgs: safeInt(tc.daily_msgs, 25, 1),
           unlimited_msgs: false,
           daily_tokens: safeInt(tc.daily_tokens, 60000, 1000),
-          max_devices: 2,
+          max_devices: 3,
           allowed_models: tMods,
           allow_hd_vision: true,
           allow_image_gen: true,
@@ -910,15 +1108,15 @@ async function evaluateUserLicense(db, user, cfg) {
   if (!user.active_key) {
     const tr = buildTrialLicense();
     if (tr) return tr;
-    return { active: false, reason: "KEY_REQUIRED", keyTier: "classic", limits: fallbackClassic };
+    return { active: false, reason: "KEY_REQUIRED", keyTier: "classic", maxDevices: 2, limits: fallbackClassic };
   }
 
   const keyRow = await db.prepare("SELECT * FROM license_keys WHERE key_code = ?").bind(user.active_key).first();
   if (!keyRow || keyRow.bound_email !== user.email) {
-    return { active: false, reason: "KEY_INVALID", keyTier: "classic", limits: fallbackClassic };
+    return { active: false, reason: "KEY_INVALID", keyTier: "classic", maxDevices: 2, limits: fallbackClassic };
   }
   if (keyRow.status === "revoked") {
-    return { active: false, reason: "KEY_REVOKED", keyTier: keyRow.key_tier || "classic", limits: fallbackClassic };
+    return { active: false, reason: "KEY_REVOKED", keyTier: keyRow.key_tier || "classic", maxDevices: 2, limits: fallbackClassic };
   }
   if (keyRow.expires_at && Date.now() > keyRow.expires_at) {
     if (keyRow.status !== "expired") {
@@ -933,12 +1131,13 @@ async function evaluateUserLicense(db, user, cfg) {
         return evaluateUserLicense(db, freshU, cfg);
       }
     }
-    return { active: false, reason: "KEY_EXPIRED", keyTier: keyRow.key_tier || "classic", expiresAt: keyRow.expires_at, limits: fallbackClassic };
+    return { active: false, reason: "KEY_EXPIRED", keyTier: keyRow.key_tier || "classic", expiresAt: keyRow.expires_at, maxDevices: 2, limits: fallbackClassic };
   }
 
   const tier = TIER_ORDER.includes(keyRow.key_tier) ? keyRow.key_tier : (keyRow.plan_type === "week" ? "classic" : "pro");
   const limits = sanitizeTierLimit(cfg.tier_limits?.[tier], DEFAULT_CONFIG.tier_limits[tier], tier);
   const durLabel = PLAN_LABELS[keyRow.plan_type] || keyRow.plan_type;
+  const effMaxDevices = Math.max(2, safeInt(keyRow.max_devices || limits.max_devices, limits.max_devices, 2));
   return {
     active: true,
     keyTier: tier,
@@ -947,8 +1146,8 @@ async function evaluateUserLicense(db, user, cfg) {
     planLabel: `${TIER_LABELS[tier]} · ${durLabel}`,
     keyCode: keyRow.key_code,
     expiresAt: keyRow.expires_at,
-    maxDevices: Math.max(1, safeInt(keyRow.max_devices || limits.max_devices, limits.max_devices, 1)),
-    limits
+    maxDevices: effMaxDevices,
+    limits: { ...limits, max_devices: effMaxDevices }
   };
 }
 
@@ -1005,27 +1204,50 @@ async function authenticate(request, env, db) {
 
   const user = await db.prepare("SELECT * FROM users WHERE email = ?").bind(payload.email).first();
   if (!user) return { error: "Tài khoản không tồn tại.", status: 401 };
-  if (user.banned) return { error: "Tài khoản của bạn đã bị khóa bởi Quản trị viên.", status: 403 };
+  if (user.banned) return { error: "Tài khoản của bạn đã bị khóa.", status: 403 };
   if (user.pwd_version !== payload.pwdVer) return { error: "Mật khẩu đã thay đổi, vui lòng đăng nhập lại.", status: 401 };
+
+  const now = Date.now();
+  const revokedBefore = Number(user.sessions_revoked_before || 0);
+  const tokenIat = Number(payload.iat || (payload.exp ? (payload.exp - 30 * 86400000) : 0));
+  if (revokedBefore > 0 && tokenIat > 0 && tokenIat < revokedBefore) {
+    return { error: "Tất cả phiên đã được đăng xuất. Vui lòng đăng nhập lại.", status: 401 };
+  }
 
   const cfg = await getConfig(db, env);
   const lic = await evaluateUserLicense(db, user, cfg);
+  const meta = extractClientDeviceMeta(request, {}, payload.deviceId || "");
+  const deviceId = meta.deviceId;
+  let sessionId = String(payload.sid || "").trim();
 
-  const deviceId = (request.headers.get("X-Device-Id") || payload.deviceId || "").trim();
-  if (user.role !== "admin" && lic.active && deviceId) {
-    let devs = [];
-    try { devs = JSON.parse(user.device_ids || "[]"); } catch {}
-    if (!devs.includes(deviceId)) {
-      const maxD = lic.maxDevices || 2;
-      if (devs.length >= maxD) {
-        return { error: `Key này chỉ cho phép tối đa ${maxD} thiết bị. Hãy liên hệ Admin để reset thiết bị.`, status: 403 };
-      }
-      devs.push(deviceId);
-      await db.prepare("UPDATE users SET device_ids = ? WHERE email = ?").bind(JSON.stringify(devs), user.email).run();
-      user.device_ids = JSON.stringify(devs);
+  if (sessionId) {
+    const sRow = await db.prepare("SELECT id, last_seen_at, expires_at, revoked_at FROM user_sessions WHERE id = ? AND email = ?").bind(sessionId, user.email).first().catch(() => null);
+    if (!sRow || sRow.revoked_at || Number(sRow.expires_at || 0) <= now) {
+      return { error: "Phiên trên thiết bị này đã đăng xuất hoặc bị thu hồi. Vui lòng đăng nhập lại.", status: 401 };
     }
+    if (now - Number(sRow.last_seen_at || 0) >= 60000) {
+      await db.prepare("UPDATE user_sessions SET last_seen_at = ?, device_name = COALESCE(NULLIF(?, ''), device_name), ip_hint = COALESCE(NULLIF(?, ''), ip_hint) WHERE id = ?")
+        .bind(now, meta.deviceName, meta.ipHint, sessionId).run().catch(() => {});
+    }
+  } else {
+    // Graceful backward compatibility for pre-v6.5 tokens without `sid`: register/refresh tracking row without kicking!
+    try {
+      const legacySid = "leg-" + (await sha256Hex(`${user.email}:${deviceId}`)).slice(0, 16);
+      const ex = await db.prepare("SELECT id, last_seen_at, revoked_at FROM user_sessions WHERE id = ? AND email = ?").bind(legacySid, user.email).first();
+      if (ex && ex.revoked_at && Number(ex.revoked_at) >= tokenIat) {
+        return { error: "Phiên trên thiết bị này đã bị thu hồi. Vui lòng đăng nhập lại.", status: 401 };
+      }
+      if (!ex) {
+        await db.prepare("INSERT OR IGNORE INTO user_sessions (id, email, device_id, device_name, platform, user_agent, ip_hint, created_at, last_seen_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)")
+          .bind(legacySid, user.email, deviceId, meta.deviceName, meta.platform, meta.userAgent, meta.ipHint, now, now, Number(payload.exp || (now + 30 * 86400000))).run();
+      } else if (now - Number(ex.last_seen_at || 0) >= 60000) {
+        await db.prepare("UPDATE user_sessions SET last_seen_at = ? WHERE id = ?").bind(now, legacySid).run();
+      }
+      sessionId = legacySid;
+    } catch {}
   }
-  return { user, cfg, lic, deviceId };
+
+  return { user, cfg, lic, deviceId, sessionId, deviceMeta: meta };
 }
 
 /* ===== ATOMIC QUOTA ===== */
@@ -2086,7 +2308,7 @@ export default {
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (path === "/" || path === "/health") {
-      return jsonRes({ ok: true, service: "API AI Backend", version: "6.4", time: Date.now() });
+      return jsonRes({ ok: true, service: "API AI Backend", version: "6.5", time: Date.now() });
     }
     if (!env.DB) return jsonRes({ error: "Chưa gắn D1 Database binding tên DB." }, 500);
 
@@ -2118,7 +2340,7 @@ export default {
           price1m: computePlanPriceVnd(cfg, t, 1),
           daily_msgs: lim.unlimited_msgs || Number(lim.daily_msgs) < 0 ? -1 : lim.daily_msgs,
           daily_tokens: lim.daily_tokens,
-          max_devices: lim.max_devices,
+          max_devices: Math.max(2, safeInt(lim.max_devices, 2, 2)),
           models: modTitles,
           allow_teams: t === "pro_max" || t === "ultra",
           allow_tutors: t === "pro_max" || t === "ultra",
@@ -2136,7 +2358,7 @@ export default {
     }
 
     try {
-      /* ================= v6.4 PUBLIC LATEST APK METADATA (5-MIN CACHE) ================= */
+      /* ================= v6.4+ PUBLIC LATEST APK METADATA (5-MIN CACHE) ================= */
       if (path === "/public/latest-apk" && request.method === "GET") {
         const cfg = await getConfig(db, env);
         const dlCfg = cfg.app_download || DEFAULT_CONFIG.app_download;
@@ -2161,7 +2383,7 @@ export default {
 
         try {
           const ghHeaders = {
-            "User-Agent": "API-AI-Worker/6.4",
+            "User-Agent": "API-AI-Worker/6.5",
             "Accept": "application/vnd.github+json"
           };
           if (env.GITHUB_TOKEN) ghHeaders["Authorization"] = `Bearer ${env.GITHUB_TOKEN}`;
@@ -2196,16 +2418,19 @@ export default {
         return jsonRes({ ok: true, cached: false, ...out });
       }
 
-      /* ================= v6.4 PUBLIC AUTH CONFIG, CONNECTOR ICONS & HARDENED GOOGLE OAUTH ================= */
+      /* ================= v6.5 PUBLIC AUTH CONFIG, CONNECTOR ICONS & HARDENED GOOGLE/GITHUB OAUTH ================= */
       if (path === "/public/auth-config" && request.method === "GET") {
         const cfg = await getConfig(db, env);
         const clientId = (cfg.google_oauth?.client_id || env.GOOGLE_CLIENT_ID || "").trim();
         const clientSecret = (cfg.google_oauth?.client_secret || env.GOOGLE_CLIENT_SECRET || "").trim();
+        const ghCid = (cfg.github_oauth?.client_id || env.GITHUB_CLIENT_ID || "").trim();
+        const ghSec = (cfg.github_oauth?.client_secret || env.GITHUB_CLIENT_SECRET || "").trim();
         return jsonRes({
           ok: true,
           googleEnabled: Boolean(cfg.google_oauth?.enabled !== false && clientId),
           googleClientId: clientId,
           googleRedirectReady: Boolean(clientId && clientSecret),
+          githubOAuthReady: Boolean(cfg.github_oauth?.enabled !== false && ghCid && ghSec),
           emailResetReady: Boolean((cfg.email_config?.api_key || "").trim()),
           composioReady: Boolean(cfg.composio_config?.enabled && (cfg.composio_config?.api_key || "").trim()),
           connectorIcons: cfg.connector_icons || {},
@@ -2230,6 +2455,7 @@ export default {
         const clientSecret = (cfg.google_oauth?.client_secret || env.GOOGLE_CLIENT_SECRET || "").trim();
         const platform = url.searchParams.get("platform") === "apk" ? "apk" : "web";
         const deviceId = String(url.searchParams.get("deviceId") || "dev-unknown").slice(0, 80);
+        const deviceName = String(url.searchParams.get("deviceName") || "").trim().slice(0, 60);
         const rawReqOrigin = String(url.searchParams.get("origin") || "").trim().replace(/\/+$/, "");
         const cfgOrigin = String(cfg.email_config?.web_base_url || "").trim().replace(/\/+$/, "");
 
@@ -2250,13 +2476,15 @@ export default {
           : url.origin.replace(/^http:\/\//i, "https://");
 
         if (!clientId || !clientSecret) {
-          const backHref = platform === "apk" ? "apiai://auth?error=1" : (webOrigin || "/");
+          const backHref = platform === "apk"
+            ? "apiai://auth?error=" + encodeURIComponent("Đăng nhập Google đang bảo trì.")
+            : (webOrigin || "/");
           return new Response(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>API AI</title></head><body style="font-family:system-ui;background:#09090b;color:#f5f5f7;display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center;"><div><h2 style="margin-bottom:8px;">Đăng nhập Google đang bảo trì</h2><p style="color:#a1a1aa;max-width:360px;line-height:1.55;">Tính năng đăng nhập nhanh qua Google đang được cập nhật. Bạn vui lòng quay lại ứng dụng và đăng nhập bằng Email/Mật khẩu.</p><p><a href="${escapeHtml(backHref)}" style="display:inline-block;margin-top:16px;padding:12px 24px;border-radius:999px;background:#ffffff;color:#09090b;text-decoration:none;font-weight:600;">Quay lại API AI</a></p></div></body></html>`, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
         }
 
         const jwtSecret = await getJwtSecret(db, env);
         const redirectUri = `${safeOrigin}/auth/google/callback`;
-        const statePayload = await signOAuthState({ platform, deviceId, origin: webOrigin, ts: Date.now() }, jwtSecret);
+        const statePayload = await signOAuthState({ platform, deviceId, deviceName, origin: webOrigin, ts: Date.now() }, jwtSecret);
         const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
         authUrl.searchParams.set("client_id", clientId);
         authUrl.searchParams.set("redirect_uri", redirectUri);
@@ -2284,8 +2512,11 @@ export default {
         const stDeviceId = String(verifiedState?.deviceId || "dev-unknown").slice(0, 80);
 
         const renderErrHtml = (msg) => {
-          const safeHref = stPlatform === "apk" ? "apiai://auth?error=1" : safeBackOrigin;
-          return new Response(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>API AI</title></head><body style="font-family:system-ui;background:#09090b;color:#f5f5f7;display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center;"><div><h2>Đăng nhập Google chưa thành công</h2><p style="color:#a1a1aa;">${escapeHtml(msg)}</p><p><a href="${escapeHtml(safeHref)}" style="display:inline-block;margin-top:12px;padding:12px 22px;border-radius:999px;background:#fff;color:#09090b;text-decoration:none;font-weight:600;">Quay lại API AI</a></p></div></body></html>`, { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } });
+          const safeErrQ = encodeURIComponent(String(msg || "Đăng nhập Google thất bại").slice(0, 180));
+          const safeHref = stPlatform === "apk"
+            ? `apiai://auth?error=${safeErrQ}`
+            : (safeBackOrigin && safeBackOrigin !== "/" ? `${safeBackOrigin}/?auth_error=${safeErrQ}` : "/");
+          return new Response(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>API AI</title></head><body style="font-family:system-ui;background:#09090b;color:#f5f5f7;display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center;"><div><h2>Đăng nhập Google chưa thành công</h2><p style="color:#a1a1aa;max-width:360px;line-height:1.5;">${escapeHtml(msg)}</p><p><a href="${escapeHtml(safeHref)}" style="display:inline-block;margin-top:12px;padding:12px 22px;border-radius:999px;background:#fff;color:#09090b;text-decoration:none;font-weight:600;">Quay lại API AI</a></p></div></body></html>`, { status: 400, headers: { "Content-Type": "text/html; charset=utf-8" } });
         };
 
         if (!verifiedState) return renderErrHtml("Phiên xác thực Google không hợp lệ hoặc đã hết hạn (CSRF Guard). Vui lòng thử lại.");
@@ -2320,7 +2551,7 @@ export default {
           await grantTrialIfEligible(db, email, stDeviceId, cfg);
           user = await db.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
         } else {
-          if (user.banned) return renderErrHtml("Tài khoản này đã bị khóa bởi Quản trị viên.");
+          if (user.banned) return renderErrHtml("Tài khoản này đã bị khóa.");
           const nextName = user.name && user.name !== "Người dùng" ? user.name : String(gInfo.name || email.split("@")[0]).slice(0, 60);
           const nextPic = user.avatar_url || String(gInfo.picture || "").slice(0, 400);
           await db.prepare("UPDATE users SET google_sub = ?, name = ?, avatar_url = ? WHERE email = ?")
@@ -2328,33 +2559,100 @@ export default {
           user = await db.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
         }
 
-        // v6.4 One-Time 60-second Exchange Code (NEVER expose raw JWT in URL query or deep link!)
+        // v6.5 One-Time 180-second Exchange Code (NEVER expose raw JWT in URL query or deep link!)
         const rawAuthCode = randomTokenHex(32);
         const codeHash = await sha256Hex(rawAuthCode);
         const nowTs = Date.now();
         await db.prepare("INSERT INTO oauth_exchange_codes (code_hash, email, device_id, is_new, expires_at, used, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)")
-          .bind(codeHash, user.email, stDeviceId, isNew, nowTs + 60 * 1000, nowTs).run();
+          .bind(codeHash, user.email, stDeviceId, isNew, nowTs + 180 * 1000, nowTs).run();
 
         if (stPlatform === "apk") {
           const deepLink = `apiai://auth?code=${encodeURIComponent(rawAuthCode)}&isNew=${isNew}`;
-          return new Response(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Đang mở API AI...</title></head><body style="font-family:system-ui;background:#000;color:#f5f5f7;display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center;"><div><h2 style="margin-bottom:8px;">Đăng nhập thành công</h2><p style="color:#a1a1aa;margin-bottom:20px;">Đang quay lại ứng dụng API AI...</p><a id="go" href="${escapeHtml(deepLink)}" style="display:inline-block;padding:13px 26px;border-radius:999px;background:#ffffff;color:#09090b;text-decoration:none;font-weight:600;">Mở lại ứng dụng API AI</a></div><script>window.location.replace(${JSON.stringify(deepLink)});</script></body></html>`, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+          const intentLink = `intent://auth?code=${encodeURIComponent(rawAuthCode)}&isNew=${isNew}#Intent;scheme=apiai;package=com.bang.chatgpt;end`;
+          return new Response(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Đang mở API AI...</title></head><body style="font-family:system-ui;background:#000;color:#f5f5f7;display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center;"><div style="max-width:360px;width:100%;"><h2 style="margin-bottom:8px;">Đăng nhập thành công</h2><p style="color:#a1a1aa;margin-bottom:18px;font-size:14px;line-height:1.5;">Đang quay lại ứng dụng API AI... Nếu trình duyệt không tự chuyển, hãy chạm nút bên dưới.</p><a id="go-intent" href="${escapeHtml(intentLink)}" style="display:block;padding:14px 24px;border-radius:999px;background:#ffffff;color:#09090b;text-decoration:none;font-weight:700;margin-bottom:10px;">Mở lại ứng dụng API AI</a><a id="go-scheme" href="${escapeHtml(deepLink)}" style="display:block;padding:11px 20px;border-radius:999px;background:#18181b;border:1px solid #3f3f46;color:#f5f5f7;text-decoration:none;font-size:13px;font-weight:600;margin-bottom:16px;">Mở trực tiếp (apiai://)</a><div style="background:#111113;border:1px solid #27272a;border-radius:14px;padding:12px;text-align:left;"><div style="font-size:11.5px;color:#a1a1aa;margin-bottom:6px;">Dự phòng nếu trình duyệt chặn tự mở App (sao chép mã dán vào màn hình đăng nhập):</div><div style="display:flex;gap:8px;align-items:center;"><input id="fb-code" readonly value="${escapeHtml(rawAuthCode)}" style="flex:1;min-width:0;background:#09090b;border:1px solid #27272a;border-radius:8px;color:#e4e4e7;padding:7px 9px;font-family:monospace;font-size:11px;" /><button type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('fb-code').value).then(function(){document.getElementById('cp-st').textContent='Đã chép!';})" style="padding:8px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:12px;font-weight:600;">Sao chép</button></div><div id="cp-st" style="font-size:11px;color:#4ade80;margin-top:4px;min-height:14px;"></div></div></div><script>setTimeout(function(){try{window.location.replace(${JSON.stringify(deepLink)});}catch(e){}},60);setTimeout(function(){try{if(!document.hidden)window.location.href=${JSON.stringify(intentLink)};}catch(e){}},700);</script></body></html>`, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
         }
 
         if (!safeBackOrigin || safeBackOrigin === "/") return renderErrHtml("Thiếu địa chỉ Web hợp lệ để quay lại.");
         return Response.redirect(`${safeBackOrigin}/?auth_code=${encodeURIComponent(rawAuthCode)}&isNew=${isNew}`, 302);
       }
 
+      /* ================= v6.5 PUBLIC GITHUB OAUTH CALLBACK ================= */
+      if (path === "/auth/github/callback" && request.method === "GET") {
+        const cfg = await getConfig(db, env);
+        const ghCid = (cfg.github_oauth?.client_id || env.GITHUB_CLIENT_ID || "").trim();
+        const ghSec = (cfg.github_oauth?.client_secret || env.GITHUB_CLIENT_SECRET || "").trim();
+        const code = url.searchParams.get("code") || "";
+        const errParam = url.searchParams.get("error_description") || url.searchParams.get("error") || "";
+        const rawState = url.searchParams.get("state") || "";
+        const jwtSecret = await getJwtSecret(db, env);
+        const verifiedState = await verifyOAuthState(rawState, jwtSecret);
+        const stPlatform = verifiedState?.platform === "apk" ? "apk" : "web";
+        const safeBackOrigin = (verifiedState?.origin && isAllowedWebOrigin(verifiedState.origin, cfg, env))
+          ? verifiedState.origin
+          : (isAllowedWebOrigin(cfg.email_config?.web_base_url, cfg, env) ? String(cfg.email_config.web_base_url).trim().replace(/\/+$/, "") : "/");
+
+        const renderGhHtml = (ok, msg, login = "") => {
+          const qs = ok ? `ok=1&login=${encodeURIComponent(login)}` : `error=${encodeURIComponent(String(msg || "Lỗi liên kết GitHub").slice(0, 160))}`;
+          const deepLink = `apiai://github?${qs}`;
+          const intentLink = `intent://github?${qs}#Intent;scheme=apiai;package=com.bang.chatgpt;end`;
+          const webHref = safeBackOrigin && safeBackOrigin !== "/"
+            ? `${safeBackOrigin}/?${ok ? `github_linked=1&gh_login=${encodeURIComponent(login)}` : `github_error=${encodeURIComponent(String(msg || "").slice(0, 160))}`}`
+            : "/";
+          if (stPlatform === "web" && webHref !== "/") return Response.redirect(webHref, 302);
+          return new Response(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>API AI · GitHub</title></head><body style="font-family:system-ui;background:#09090b;color:#f5f5f7;display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center;"><div><h2>${ok ? "Đã liên kết GitHub thành công" : "Liên kết GitHub chưa thành công"}</h2><p style="color:#a1a1aa;max-width:340px;">${escapeHtml(msg)}</p><p><a href="${escapeHtml(stPlatform === "apk" ? intentLink : webHref)}" style="display:inline-block;margin-top:14px;padding:12px 24px;border-radius:999px;background:#fff;color:#09090b;text-decoration:none;font-weight:700;">Quay lại API AI</a></p></div>${stPlatform === "apk" ? `<script>setTimeout(function(){window.location.replace(${JSON.stringify(deepLink)});},80);</script>` : ""}</body></html>`, { status: ok ? 200 : 400, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+        };
+
+        if (!verifiedState || !verifiedState.email || verifiedState.kind !== "github_link") {
+          return renderGhHtml(false, "Phiên liên kết GitHub không hợp lệ hoặc đã hết hạn. Vui lòng thử lại từ trong ứng dụng.");
+        }
+        if (errParam || !code) return renderGhHtml(false, errParam || "Người dùng đã hủy hoặc thiếu mã xác thực GitHub.");
+        if (!ghCid || !ghSec) return renderGhHtml(false, "Chưa cấu hình GitHub OAuth Client ID/Secret.");
+
+        const safeOrigin = (url.origin.startsWith("http://localhost") || url.origin.startsWith("http://127.0.0.1"))
+          ? url.origin
+          : url.origin.replace(/^http:\/\//i, "https://");
+        const tokRes = await fetch("https://github.com/login/oauth/access_token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ client_id: ghCid, client_secret: ghSec, code, redirect_uri: `${safeOrigin}/auth/github/callback` })
+        });
+        const tokData = await tokRes.json().catch(() => ({}));
+        const ghAccessToken = String(tokData.access_token || "").trim();
+        if (!ghAccessToken) return renderGhHtml(false, tokData.error_description || "Không đổi được mã xác thực GitHub.");
+
+        const uRes = await githubApiFetch(ghAccessToken, "/user");
+        if (!uRes.ok) return renderGhHtml(false, "Không đọc được hồ sơ GitHub sau khi xác thực.");
+        const ghUser = await uRes.json();
+        const scopes = String(tokData.scope || uRes.headers.get("x-oauth-scopes") || "").trim();
+        const tokenEnc = await encryptSecretAtRest(ghAccessToken, jwtSecret);
+        const nowTs = Date.now();
+        await db.prepare(`
+          INSERT INTO user_github_links (email, github_id, github_login, github_name, avatar_url, auth_mode, scopes, token_enc, selected_repo, selected_branch, connected_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'oauth', ?, ?, '', '', ?, ?)
+          ON CONFLICT(email) DO UPDATE SET
+            github_id = excluded.github_id,
+            github_login = excluded.github_login,
+            github_name = excluded.github_name,
+            avatar_url = excluded.avatar_url,
+            auth_mode = 'oauth',
+            scopes = excluded.scopes,
+            token_enc = excluded.token_enc,
+            updated_at = excluded.updated_at
+        `).bind(verifiedState.email, String(ghUser.id || ""), String(ghUser.login || ""), String(ghUser.name || ghUser.login || ""), String(ghUser.avatar_url || ""), scopes, tokenEnc, nowTs, nowTs).run();
+
+        return renderGhHtml(true, `Đã kết nối tài khoản @${ghUser.login}`, String(ghUser.login || ""));
+      }
+
       if (path === "/auth/google/exchange" && request.method === "POST") {
         const b = await request.json().catch(() => ({}));
         const rawCode = String(b.code || "").trim();
-        const reqDeviceId = String(b.deviceId || "").trim().slice(0, 80);
         if (!rawCode || rawCode.length < 16) return jsonRes({ error: "Thiếu mã trao đổi xác thực." }, 400);
 
         const codeHash = await sha256Hex(rawCode);
         const nowTs = Date.now();
         const row = await db.prepare("UPDATE oauth_exchange_codes SET used = 1 WHERE code_hash = ? AND used = 0 AND expires_at > ? RETURNING *")
           .bind(codeHash, nowTs).first();
-        if (!row) return jsonRes({ error: "Mã xác thực Google đã hết hạn hoặc đã được sử dụng. Vui lòng đăng nhập lại." }, 401);
+        if (!row) return jsonRes({ error: "Mã xác thực Google đã hết hạn hoặc đã được sử dụng. Vui lòng bấm đăng nhập Google lại." }, 401);
 
         const user = await db.prepare("SELECT * FROM users WHERE email = ?").bind(row.email).first();
         if (!user) return jsonRes({ error: "Tài khoản không tồn tại." }, 401);
@@ -2362,17 +2660,17 @@ export default {
 
         const cfg = await getConfig(db, env);
         const lic = await evaluateUserLicense(db, user, cfg);
-        const effDeviceId = reqDeviceId || row.device_id || "dev-unknown";
-        const jwtSecret = await getJwtSecret(db, env);
-        const token = await signToken({ email: user.email, role: user.role, pwdVer: user.pwd_version, deviceId: effDeviceId, exp: Date.now() + 30 * 86400000 }, jwtSecret);
-        return jsonRes({ ok: true, isNew: Boolean(row.is_new), token, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
+        const meta = extractClientDeviceMeta(request, b, row.device_id || "");
+        const sess = await createOrRefreshUserSession(db, env, user, lic, meta);
+        return jsonRes({ ok: true, isNew: Boolean(row.is_new), token: sess.token, sessionId: sess.sessionId, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
       }
 
       if (path === "/auth/google" && request.method === "POST") {
         const b = await request.json();
         const credential = String(b.credential || "").trim();
         const accessToken = String(b.accessToken || "").trim();
-        const deviceId = String(b.deviceId || "dev-unknown").slice(0, 80);
+        const meta = extractClientDeviceMeta(request, b);
+        const deviceId = meta.deviceId;
         const cfg = await getConfig(db, env);
         const expectedClientId = (cfg.google_oauth?.client_id || env.GOOGLE_CLIENT_ID || "").trim();
 
@@ -2415,8 +2713,8 @@ export default {
         }
 
         const lic = await evaluateUserLicense(db, user, cfg);
-        const token = await signToken({ email: user.email, role: user.role, pwdVer: user.pwd_version, deviceId, exp: Date.now() + 30 * 86400000 }, await getJwtSecret(db, env));
-        return jsonRes({ ok: true, isNew, token, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
+        const sess = await createOrRefreshUserSession(db, env, user, lic, meta);
+        return jsonRes({ ok: true, isNew, token: sess.token, sessionId: sess.sessionId, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
       }
 
       /* ================= v4.0 AUTOMATIC VIETQR WEBHOOKS (SEPAY & CASSO) ================= */
@@ -2453,7 +2751,7 @@ export default {
         return jsonRes({ ok: true, success: true, processed });
       }
 
-      /* ================= PUBLIC AUTH (WITH RATE LIMITING & OTP BRUTE-FORCE LOCKOUT) ================= */
+      /* ================= PUBLIC AUTH (WITH RATE LIMITING, OTP LOCKOUT & MULTI-DEVICE SESSIONS) ================= */
       if (path === "/auth/register" && request.method === "POST") {
         const ip = getClientIp(request);
         const rl = await checkRateLimit(db, `reg:${ip}`, 8, 3600000, 1800000);
@@ -2463,7 +2761,8 @@ export default {
         const email = (b.email || "").trim().toLowerCase();
         const password = String(b.password || "");
         const confirm = String(b.confirmPassword || "");
-        const deviceId = String(b.deviceId || "dev-unknown").slice(0, 80);
+        const meta = extractClientDeviceMeta(request, b);
+        const deviceId = meta.deviceId;
 
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonRes({ error: "Email không hợp lệ." }, 400);
         if (password.length < 6) return jsonRes({ error: "Mật khẩu phải từ 6 ký tự trở lên." }, 400);
@@ -2481,15 +2780,15 @@ export default {
         await grantTrialIfEligible(db, email, deviceId, cfg);
         const user = await db.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
         const lic = await evaluateUserLicense(db, user, cfg);
-        const token = await signToken({ email, role: "user", pwdVer: 1, deviceId, exp: Date.now() + 30 * 86400000 }, await getJwtSecret(db, env));
-        return jsonRes({ ok: true, token, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
+        const sess = await createOrRefreshUserSession(db, env, user, lic, meta);
+        return jsonRes({ ok: true, token: sess.token, sessionId: sess.sessionId, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
       }
 
       if (path === "/auth/login" && request.method === "POST") {
         const b = await request.json();
         const email = (b.email || "").trim().toLowerCase();
         const password = String(b.password || "");
-        const deviceId = String(b.deviceId || "dev-unknown").slice(0, 80);
+        const meta = extractClientDeviceMeta(request, b);
 
         const ip = getClientIp(request);
         const rl = await checkRateLimit(db, `login:${ip}:${email || "none"}`, 10, 15 * 60 * 1000, 15 * 60 * 1000);
@@ -2504,19 +2803,8 @@ export default {
         await db.prepare("DELETE FROM rate_limits WHERE bucket_key = ?").bind(`login:${ip}:${email || "none"}`).run().catch(() => {});
         const cfg = await getConfig(db, env);
         const lic = await evaluateUserLicense(db, user, cfg);
-
-        if (user.role !== "admin" && lic.active && deviceId) {
-          let devs = []; try { devs = JSON.parse(user.device_ids || "[]"); } catch {}
-          if (!devs.includes(deviceId)) {
-            const maxD = lic.maxDevices || 2;
-            if (devs.length >= maxD) return jsonRes({ error: `Vượt quá giới hạn ${maxD} thiết bị. Hãy vào quản lý thiết bị hoặc hỗ trợ để reset.` }, 403);
-            devs.push(deviceId);
-            await db.prepare("UPDATE users SET device_ids = ? WHERE email = ?").bind(JSON.stringify(devs), email).run();
-            user.device_ids = JSON.stringify(devs);
-          }
-        }
-        const token = await signToken({ email: user.email, role: user.role, pwdVer: user.pwd_version, deviceId, exp: Date.now() + 30 * 86400000 }, await getJwtSecret(db, env));
-        return jsonRes({ ok: true, token, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
+        const sess = await createOrRefreshUserSession(db, env, user, lic, meta);
+        return jsonRes({ ok: true, token: sess.token, sessionId: sess.sessionId, user: publicUser(user, lic), models: buildVisibleModelsForUser(user, lic, cfg), system: publicSystemMeta(cfg) });
       }
 
       if (path === "/auth/forgot-password" && request.method === "POST") {
@@ -2652,16 +2940,87 @@ Nếu bạn không yêu cầu, hãy bỏ qua email này.`;
       /* ================= AUTHENTICATED ================= */
       const authCtx = await authenticate(request, env, db);
       if (authCtx.error) return jsonRes({ error: authCtx.error }, authCtx.status);
-      const { user, cfg, lic, deviceId } = authCtx;
+      const { user, cfg, lic, deviceId, sessionId, deviceMeta } = authCtx;
 
       if (path === "/auth/me" && request.method === "GET") {
+        const ghRow = await db.prepare("SELECT github_login, selected_repo, selected_branch FROM user_github_links WHERE email = ?").bind(user.email).first().catch(() => null);
         return jsonRes({
           ok: true,
-          backendVersion: "6.4",
+          backendVersion: "6.5",
+          sessionId,
+          maxSessions: getEffectiveMaxConcurrentSessions(user, lic),
+          github: ghRow ? { connected: true, login: ghRow.github_login, selectedRepo: ghRow.selected_repo || "", selectedBranch: ghRow.selected_branch || "" } : { connected: false },
           user: publicUser(user, lic),
           models: buildVisibleModelsForUser(user, lic, cfg),
           system: publicSystemMeta(cfg)
         });
+      }
+
+      /* ================= v6.5 MULTI-DEVICE SESSION MANAGEMENT ================= */
+      if (path === "/auth/logout" && request.method === "POST") {
+        const now = Date.now();
+        if (sessionId) {
+          await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE id = ? AND email = ?").bind(now, sessionId, user.email).run().catch(() => {});
+        } else if (deviceId) {
+          await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE device_id = ? AND email = ? AND revoked_at IS NULL").bind(now, deviceId, user.email).run().catch(() => {});
+        }
+        try {
+          const curActive = await db.prepare("SELECT DISTINCT device_id FROM user_sessions WHERE email = ? AND revoked_at IS NULL AND expires_at > ?").bind(user.email, now).all();
+          const devIds = (curActive.results || []).map(r => r.device_id).filter(Boolean);
+          await db.prepare("UPDATE users SET device_ids = ? WHERE email = ?").bind(JSON.stringify(devIds), user.email).run();
+        } catch {}
+        return jsonRes({ ok: true, revokedSessionId: sessionId || "" });
+      }
+
+      if (path === "/auth/sessions" && request.method === "GET") {
+        const now = Date.now();
+        const rows = await db.prepare("SELECT id, device_id, device_name, platform, ip_hint, created_at, last_seen_at, expires_at FROM user_sessions WHERE email = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC LIMIT 30")
+          .bind(user.email, now).all().catch(() => ({ results: [] }));
+        const sessions = (rows.results || []).map(r => ({
+          id: r.id,
+          deviceId: r.device_id,
+          deviceName: r.device_name || (r.platform === "apk" ? "Android APK" : "Trình duyệt Web"),
+          platform: r.platform || "web",
+          ipHint: r.ip_hint || "",
+          createdAt: Number(r.created_at || 0),
+          lastSeenAt: Number(r.last_seen_at || 0),
+          expiresAt: Number(r.expires_at || 0),
+          isCurrent: Boolean((sessionId && r.id === sessionId) || (!sessionId && r.device_id === deviceId))
+        }));
+        return jsonRes({
+          ok: true,
+          currentSessionId: sessionId || "",
+          maxSessions: getEffectiveMaxConcurrentSessions(user, lic),
+          sessions
+        });
+      }
+
+      if (path === "/auth/sessions/revoke" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const targetId = String(b.sessionId || "").trim();
+        if (!targetId) return jsonRes({ error: "Thiếu mã phiên cần đăng xuất." }, 400);
+        const now = Date.now();
+        await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE id = ? AND email = ?").bind(now, targetId, user.email).run();
+        try {
+          const curActive = await db.prepare("SELECT DISTINCT device_id FROM user_sessions WHERE email = ? AND revoked_at IS NULL AND expires_at > ?").bind(user.email, now).all();
+          const devIds = (curActive.results || []).map(r => r.device_id).filter(Boolean);
+          await db.prepare("UPDATE users SET device_ids = ? WHERE email = ?").bind(JSON.stringify(devIds), user.email).run();
+        } catch {}
+        return jsonRes({ ok: true, revokedSessionId: targetId, revokedSelf: targetId === sessionId });
+      }
+
+      if (path === "/auth/sessions/revoke-all" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const keepCurrent = Boolean(b.keepCurrent);
+        const now = Date.now();
+        if (keepCurrent && sessionId) {
+          await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE email = ? AND id != ? AND revoked_at IS NULL").bind(now, user.email, sessionId).run();
+          await db.prepare("UPDATE users SET device_ids = ? WHERE email = ?").bind(JSON.stringify(deviceId ? [deviceId] : []), user.email).run();
+          return jsonRes({ ok: true, keepCurrent: true, message: "Đã đăng xuất toàn bộ các thiết bị khác." });
+        }
+        await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL").bind(now, user.email).run();
+        await db.prepare("UPDATE users SET sessions_revoked_before = ?, device_ids = '[]' WHERE email = ?").bind(now + 1, user.email).run();
+        return jsonRes({ ok: true, keepCurrent: false, message: "Đã đăng xuất toàn bộ tất cả thiết bị." });
       }
 
       // Change Password (both Forced after Admin Reset & User Self-Change in Settings)
@@ -2686,16 +3045,18 @@ Nếu bạn không yêu cầu, hãy bỏ qua email này.`;
         }
 
         const newHash = await hashPassword(newPassword);
-        const nextVer = (user.pwd_version || 1) + 1;
+        // First-time Google password setup preserves companion devices; explicit password change rotates pwd_version for security
+        const nextVer = isFirstSetup ? (user.pwd_version || 1) : ((user.pwd_version || 1) + 1);
         const now = Date.now();
         await db.prepare("UPDATE users SET password_hash = ?, pwd_version = ?, must_change_password = 0, password_changed_at = ? WHERE email = ?")
           .bind(newHash, nextVer, now, user.email).run();
 
         const freshUser = await db.prepare("SELECT * FROM users WHERE email = ?").bind(user.email).first();
-        const freshToken = await signToken({ email: freshUser.email, role: freshUser.role, pwdVer: nextVer, deviceId, exp: Date.now() + 30 * 86400000 }, await getJwtSecret(db, env));
+        const sess = await createOrRefreshUserSession(db, env, freshUser, lic, deviceMeta || { deviceId });
         return jsonRes({
           ok: true,
-          token: freshToken,
+          token: sess.token,
+          sessionId: sess.sessionId,
           user: publicUser(freshUser, lic),
           models: buildVisibleModelsForUser(freshUser, lic, cfg),
           system: publicSystemMeta(cfg)
@@ -2752,12 +3113,520 @@ Nếu bạn không yêu cầu, hãy bỏ qua email này.`;
           return jsonRes({ error: "Mã Key vừa được kích hoạt bởi tài khoản khác hoặc không còn hiệu lực." }, 409);
         }
 
-        await db.prepare("UPDATE users SET active_key = ?, plan_type = ?, key_tier = ?, key_expires_at = ?, device_ids = ? WHERE email = ?")
-          .bind(keyCode, claimed.plan_type, tier, expiresAt, JSON.stringify(deviceId ? [deviceId] : []), user.email).run();
+        // v6.5 Multi-Device safe: NEVER wipe other logged-in devices when activating a key!
+        await db.prepare("UPDATE users SET active_key = ?, plan_type = ?, key_tier = ?, key_expires_at = ? WHERE email = ?")
+          .bind(keyCode, claimed.plan_type, tier, expiresAt, user.email).run();
 
         const updatedUser = await db.prepare("SELECT * FROM users WHERE email = ?").bind(user.email).first();
         const newLic = await evaluateUserLicense(db, updatedUser, cfg);
         return jsonRes({ ok: true, user: publicUser(updatedUser, newLic), models: buildVisibleModelsForUser(updatedUser, newLic, cfg), system: publicSystemMeta(cfg) });
+      }
+
+      /* ================= v6.5 GITHUB ACCOUNT LINK, REPO/BRANCH PICKER & ATOMIC PUSH ================= */
+      if (path === "/github/status" && request.method === "GET") {
+        const ghCid = (cfg.github_oauth?.client_id || env.GITHUB_CLIENT_ID || "").trim();
+        const ghSec = (cfg.github_oauth?.client_secret || env.GITHUB_CLIENT_SECRET || "").trim();
+        const oauthReady = Boolean(cfg.github_oauth?.enabled !== false && ghCid && ghSec);
+        const row = await db.prepare("SELECT github_id, github_login, github_name, avatar_url, auth_mode, scopes, selected_repo, selected_branch, connected_at, updated_at FROM user_github_links WHERE email = ?")
+          .bind(user.email).first().catch(() => null);
+        if (!row) return jsonRes({ ok: true, connected: false, oauthReady });
+        return jsonRes({
+          ok: true,
+          connected: true,
+          oauthReady,
+          account: {
+            id: row.github_id || "",
+            login: row.github_login,
+            name: row.github_name || row.github_login,
+            avatarUrl: row.avatar_url || "",
+            authMode: row.auth_mode || "pat",
+            scopes: row.scopes || "",
+            selectedRepo: row.selected_repo || "",
+            selectedBranch: row.selected_branch || "",
+            connectedAt: Number(row.connected_at || 0),
+            updatedAt: Number(row.updated_at || 0)
+          }
+        });
+      }
+
+      if (path === "/github/oauth/url" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const ghCid = (cfg.github_oauth?.client_id || env.GITHUB_CLIENT_ID || "").trim();
+        const ghSec = (cfg.github_oauth?.client_secret || env.GITHUB_CLIENT_SECRET || "").trim();
+        if (!ghCid || !ghSec) {
+          return jsonRes({ error: "Kết nối GitHub OAuth 1 chạm chưa bật trên máy chủ. Bạn có thể liên kết ngay bằng Personal Access Token (PAT) bên dưới.", code: "GITHUB_OAUTH_UNAVAILABLE" }, 503);
+        }
+        const platform = b.platform === "apk" ? "apk" : "web";
+        const reqOrigin = String(b.origin || "").trim().replace(/\/+$/, "");
+        if (platform === "web" && reqOrigin && !isAllowedWebOrigin(reqOrigin, cfg, env)) {
+          return jsonRes({ error: "Origin không nằm trong danh sách cho phép." }, 400);
+        }
+        const safeOrigin = (url.origin.startsWith("http://localhost") || url.origin.startsWith("http://127.0.0.1"))
+          ? url.origin
+          : url.origin.replace(/^http:\/\//i, "https://");
+        const jwtSecret = await getJwtSecret(db, env);
+        const state = await signOAuthState({ kind: "github_link", email: user.email, platform, origin: reqOrigin, ts: Date.now() }, jwtSecret);
+        const ghUrl = new URL("https://github.com/login/oauth/authorize");
+        ghUrl.searchParams.set("client_id", ghCid);
+        ghUrl.searchParams.set("redirect_uri", `${safeOrigin}/auth/github/callback`);
+        ghUrl.searchParams.set("scope", "repo read:user");
+        ghUrl.searchParams.set("state", state);
+        return jsonRes({ ok: true, authUrl: ghUrl.toString() });
+      }
+
+      if (path === "/github/connect-pat" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const rawTok = String(b.token || "").trim();
+        if (!rawTok || rawTok.length < 12) return jsonRes({ error: "Vui lòng nhập GitHub Personal Access Token hợp lệ." }, 400);
+
+        let ghRes;
+        try {
+          ghRes = await githubApiFetch(rawTok, "/user");
+        } catch {
+          return jsonRes({ error: "Không kết nối được tới api.github.com. Kiểm tra mạng và thử lại." }, 502);
+        }
+        if (ghRes.status === 401) return jsonRes({ error: "GitHub Token không hợp lệ hoặc đã hết hạn." }, 401);
+        if (!ghRes.ok) return jsonRes({ error: `GitHub trả lỗi HTTP ${ghRes.status}.` }, 502);
+
+        const ghUser = await ghRes.json();
+        const scopes = String(ghRes.headers.get("x-oauth-scopes") || "fine-grained").trim();
+        const jwtSecret = await getJwtSecret(db, env);
+        const tokenEnc = await encryptSecretAtRest(rawTok, jwtSecret);
+        const nowTs = Date.now();
+
+        await db.prepare(`
+          INSERT INTO user_github_links (email, github_id, github_login, github_name, avatar_url, auth_mode, scopes, token_enc, selected_repo, selected_branch, connected_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'pat', ?, ?, '', '', ?, ?)
+          ON CONFLICT(email) DO UPDATE SET
+            github_id = excluded.github_id,
+            github_login = excluded.github_login,
+            github_name = excluded.github_name,
+            avatar_url = excluded.avatar_url,
+            auth_mode = 'pat',
+            scopes = excluded.scopes,
+            token_enc = excluded.token_enc,
+            updated_at = excluded.updated_at
+        `).bind(user.email, String(ghUser.id || ""), String(ghUser.login || ""), String(ghUser.name || ghUser.login || ""), String(ghUser.avatar_url || ""), scopes, tokenEnc, nowTs, nowTs).run();
+
+        return jsonRes({
+          ok: true,
+          account: {
+            id: String(ghUser.id || ""),
+            login: String(ghUser.login || ""),
+            name: String(ghUser.name || ghUser.login || ""),
+            avatarUrl: String(ghUser.avatar_url || ""),
+            authMode: "pat",
+            scopes,
+            selectedRepo: "",
+            selectedBranch: ""
+          }
+        });
+      }
+
+      if (path === "/github/disconnect" && request.method === "POST") {
+        await db.prepare("DELETE FROM user_github_links WHERE email = ?").bind(user.email).run();
+        return jsonRes({ ok: true });
+      }
+
+      if (path === "/github/select" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const repoFull = String(b.repo || "").trim().slice(0, 140);
+        const branch = String(b.branch || "").trim().slice(0, 100);
+        if (repoFull && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFull)) {
+          return jsonRes({ error: "Tên repository không hợp lệ (định dạng owner/repo)." }, 400);
+        }
+        await db.prepare("UPDATE user_github_links SET selected_repo = ?, selected_branch = ?, updated_at = ? WHERE email = ?")
+          .bind(repoFull, branch, Date.now(), user.email).run();
+        return jsonRes({ ok: true, selectedRepo: repoFull, selectedBranch: branch });
+      }
+
+      if (path === "/github/repos" && request.method === "GET") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Bạn chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+        const page = Math.max(1, safeInt(url.searchParams.get("page"), 1, 1));
+        const fetchAll = url.searchParams.get("all") === "1";
+
+        try {
+          let collected = [];
+          let hasMore = false;
+          const maxPages = fetchAll ? 3 : 1;
+          for (let pIdx = 0; pIdx < maxPages; pIdx++) {
+            const curPage = page + pIdx;
+            const r = await githubApiFetch(link.token, `/user/repos?sort=updated&direction=desc&per_page=100&page=${curPage}&affiliation=owner,collaborator,organization_member`);
+            if (r.status === 401) return jsonRes({ error: "Token GitHub đã hết hạn hoặc bị thu hồi. Hãy liên kết lại GitHub.", code: "GITHUB_TOKEN_EXPIRED" }, 401);
+            if (r.status === 403) return jsonRes({ error: "GitHub từ chối truy cập hoặc hết hạn mức API.", code: "GITHUB_RATE_LIMIT" }, 403);
+            if (!r.ok) return jsonRes({ error: `Không tải được danh sách repo (HTTP ${r.status}).` }, 502);
+            const batch = await r.json();
+            if (!Array.isArray(batch) || !batch.length) break;
+            collected = collected.concat(batch);
+            if (batch.length < 100) { hasMore = false; break; }
+            hasMore = true;
+          }
+
+          let repos = collected.map(x => ({
+            id: x.id,
+            fullName: x.full_name,
+            name: x.name,
+            owner: x.owner?.login || "",
+            private: Boolean(x.private),
+            defaultBranch: x.default_branch || "main",
+            description: String(x.description || "").slice(0, 160),
+            updatedAt: x.updated_at || "",
+            size: Number(x.size || 0),
+            canPush: x.permissions ? Boolean(x.permissions.push || x.permissions.admin) : true,
+            htmlUrl: x.html_url || `https://github.com/${x.full_name}`
+          }));
+          if (q) {
+            repos = repos.filter(r => r.fullName.toLowerCase().includes(q) || r.description.toLowerCase().includes(q));
+          }
+          return jsonRes({ ok: true, repos, page, hasMore, total: repos.length });
+        } catch (e) {
+          return jsonRes({ error: "Lỗi kết nối GitHub: " + e.message, code: "GITHUB_NETWORK_ERROR" }, 502);
+        }
+      }
+
+      if (path === "/github/branches" && request.method === "GET") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Bạn chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const repoFull = String(url.searchParams.get("repo") || link.selected_repo || "").trim();
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFull)) return jsonRes({ error: "Tên repo không hợp lệ." }, 400);
+
+        try {
+          const [metaRes, brRes] = await Promise.all([
+            githubApiFetch(link.token, `/repos/${repoFull}`),
+            githubApiFetch(link.token, `/repos/${repoFull}/branches?per_page=100`)
+          ]);
+          if (metaRes.status === 401 || brRes.status === 401) {
+            return jsonRes({ error: "Token GitHub đã hết hạn hoặc bị thu hồi.", code: "GITHUB_TOKEN_EXPIRED" }, 401);
+          }
+          if (metaRes.status === 404) return jsonRes({ error: `Không tìm thấy repo ${repoFull} hoặc thiếu quyền truy cập.`, code: "GITHUB_NOT_FOUND" }, 404);
+          const meta = metaRes.ok ? await metaRes.json() : {};
+          const rawBranches = brRes.ok ? await brRes.json() : [];
+          const branches = (Array.isArray(rawBranches) ? rawBranches : []).map(b => ({
+            name: b.name,
+            sha: b.commit?.sha || "",
+            protected: Boolean(b.protected)
+          }));
+          const defaultBranch = meta.default_branch || branches[0]?.name || "main";
+          const isEmptyRepo = branches.length === 0;
+          return jsonRes({ ok: true, repo: repoFull, defaultBranch, isEmptyRepo, branches });
+        } catch (e) {
+          return jsonRes({ error: "Lỗi tải danh sách nhánh: " + e.message, code: "GITHUB_NETWORK_ERROR" }, 502);
+        }
+      }
+
+      if (path === "/github/create-branch" && request.method === "POST") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Bạn chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const b = await request.json().catch(() => ({}));
+        const repoFull = String(b.repo || link.selected_repo || "").trim();
+        const fromBranch = String(b.fromBranch || "main").trim();
+        const newBranch = String(b.newBranch || "").trim().replace(/[^A-Za-z0-9._/-]/g, "-").replace(/^\/+|\/+$/g, "");
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFull)) return jsonRes({ error: "Tên repo không hợp lệ." }, 400);
+        if (!newBranch || newBranch.includes("..")) return jsonRes({ error: "Tên nhánh mới không hợp lệ." }, 400);
+
+        const refRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/ref/heads/${encodeURIComponent(fromBranch)}`);
+        if (!refRes.ok) return jsonRes({ error: `Không đọc được nhánh gốc "${fromBranch}" (HTTP ${refRes.status}). Nếu repo đang trống, hãy push trực tiếp lên nhánh mới.` }, refRes.status === 409 ? 409 : 400);
+        const refData = await refRes.json();
+        const baseSha = refData?.object?.sha;
+        if (!baseSha) return jsonRes({ error: "Không lấy được SHA nhánh gốc." }, 400);
+
+        const crRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/refs`, {
+          method: "POST",
+          body: { ref: `refs/heads/${newBranch}`, sha: baseSha }
+        });
+        if (!crRes.ok) {
+          const errJ = await crRes.json().catch(() => ({}));
+          return jsonRes({ error: errJ.message || `Không tạo được nhánh ${newBranch} (HTTP ${crRes.status}).` }, crRes.status);
+        }
+        return jsonRes({ ok: true, branch: newBranch, sha: baseSha });
+      }
+
+      if (path === "/github/create-repo" && request.method === "POST") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Bạn chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const b = await request.json().catch(() => ({}));
+        const name = String(b.name || "").trim().replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 80);
+        if (!name) return jsonRes({ error: "Vui lòng nhập tên repository." }, 400);
+        const isPrivate = Boolean(b.private);
+        const description = String(b.description || "Created via API AI v6.5").slice(0, 200);
+        const autoInit = b.autoInit !== false;
+
+        const r = await githubApiFetch(link.token, "/user/repos", {
+          method: "POST",
+          body: { name, description, private: isPrivate, auto_init: autoInit }
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          return jsonRes({ error: d.message || `Không tạo được repo (HTTP ${r.status}). Kiểm tra token đã có quyền tạo repo chưa.` }, r.status);
+        }
+        return jsonRes({
+          ok: true,
+          repo: {
+            fullName: d.full_name,
+            name: d.name,
+            owner: d.owner?.login || "",
+            private: Boolean(d.private),
+            defaultBranch: d.default_branch || "main",
+            htmlUrl: d.html_url
+          }
+        });
+      }
+
+      if (path === "/github/tree" && request.method === "GET") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Bạn chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const repoFull = String(url.searchParams.get("repo") || link.selected_repo || "").trim();
+        const branch = String(url.searchParams.get("branch") || link.selected_branch || "main").trim();
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFull)) return jsonRes({ error: "Tên repo không hợp lệ." }, 400);
+
+        const r = await githubApiFetch(link.token, `/repos/${repoFull}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+        if (r.status === 409) return jsonRes({ ok: true, isEmptyRepo: true, files: [] });
+        if (!r.ok) return jsonRes({ error: `Không đọc được cây thư mục (HTTP ${r.status}).` }, r.status);
+        const d = await r.json();
+        const files = (d.tree || [])
+          .filter(x => x.type === "blob" && !/(^|\/)(node_modules|\.git|dist|build)\//.test(x.path))
+          .slice(0, 300)
+          .map(x => ({ path: x.path, size: Number(x.size || 0), sha: x.sha }));
+        return jsonRes({ ok: true, repo: repoFull, branch, sha: d.sha || "", files });
+      }
+
+      if (path === "/github/file" && request.method === "GET") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Bạn chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const repoFull = String(url.searchParams.get("repo") || link.selected_repo || "").trim();
+        const branch = String(url.searchParams.get("branch") || link.selected_branch || "main").trim();
+        const filePath = sanitizeRepoPath(url.searchParams.get("path") || "");
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFull) || !filePath) return jsonRes({ error: "Tham số repo/path không hợp lệ." }, 400);
+
+        const encPath = filePath.split("/").map(encodeURIComponent).join("/");
+        const r = await githubApiFetch(link.token, `/repos/${repoFull}/contents/${encPath}?ref=${encodeURIComponent(branch)}`);
+        if (!r.ok) return jsonRes({ error: `Không đọc được tệp ${filePath} (HTTP ${r.status}).` }, r.status);
+        const d = await r.json();
+        const content = d.encoding === "base64" ? base64ToUtf8(d.content || "") : String(d.content || "");
+        return jsonRes({ ok: true, path: filePath, sha: d.sha || "", size: Number(d.size || content.length), content });
+      }
+
+      if (path === "/github/push" && request.method === "POST") {
+        const link = await getDecryptedGithubLink(db, env, user.email);
+        if (!link) return jsonRes({ error: "Chưa liên kết tài khoản GitHub.", code: "GITHUB_NOT_CONNECTED" }, 401);
+        const b = await request.json().catch(() => ({}));
+        const repoFull = String(b.repo || link.selected_repo || "").trim();
+        let branch = String(b.branch || link.selected_branch || "main").trim();
+        const createBranch = String(b.createBranch || "").trim().replace(/[^A-Za-z0-9._/-]/g, "-").replace(/^\/+|\/+$/g, "");
+        const message = String(b.message || b.commitMessage || "Update via API AI v6.5").trim().slice(0, 200) || "Update via API AI v6.5";
+        const rawFiles = Array.isArray(b.files) ? b.files : [];
+
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoFull)) {
+          return jsonRes({ error: "Tên repository không hợp lệ (owner/repo).", code: "GITHUB_INVALID_REPO" }, 400);
+        }
+        if (!rawFiles.length) return jsonRes({ error: "Chưa có tệp nào để đẩy lên GitHub.", code: "GITHUB_EMPTY_FILES" }, 400);
+        if (rawFiles.length > 60) return jsonRes({ error: "Tối đa 60 tệp mỗi lần đẩy trực tiếp (tự chuyển sang đóng gói .zip).", code: "GITHUB_TOO_MANY_FILES" }, 400);
+
+        const files = [];
+        const seenPaths = new Set();
+        for (const f of rawFiles) {
+          const cleanP = sanitizeRepoPath(f?.path || "");
+          if (!cleanP) return jsonRes({ error: `Đường dẫn tệp không hợp lệ hoặc vi phạm an toàn: ${String(f?.path || "")}`, code: "GITHUB_INVALID_PATH" }, 400);
+          if (seenPaths.has(cleanP)) continue;
+          seenPaths.add(cleanP);
+          files.push({ path: cleanP, content: String(f?.content ?? "") });
+        }
+
+        const classifyGhError = (status, msg) => {
+          const low = String(msg || "").toLowerCase();
+          if (status === 401) return { code: "GITHUB_TOKEN_EXPIRED", error: "Token GitHub đã hết hạn hoặc bị thu hồi." };
+          if (status === 403 && (low.includes("protected") || low.includes("rule") || low.includes("required status"))) {
+            return { code: "GITHUB_BRANCH_PROTECTED", error: `Nhánh "${branch}" đang bật bảo vệ nhánh (Branch Protection). Hãy tạo nhánh mới hoặc dùng bản xuất cục bộ.` };
+          }
+          if (status === 403 && low.includes("rate limit")) {
+            return { code: "GITHUB_RATE_LIMIT", error: "GitHub API tạm giới hạn tần suất (Rate Limit)." };
+          }
+          if (status === 403) return { code: "GITHUB_FORBIDDEN", error: `Token GitHub không có quyền ghi vào ${repoFull} (${msg || "HTTP 403"}).` };
+          if (status === 404) return { code: "GITHUB_NOT_FOUND", error: `Không tìm thấy kho ${repoFull} hoặc nhánh "${branch}".` };
+          if (status === 409 || status === 422) {
+            if (low.includes("protected") || low.includes("rule")) {
+              return { code: "GITHUB_BRANCH_PROTECTED", error: `Nhánh "${branch}" đang bật bảo vệ nhánh (Branch Protection).` };
+            }
+            return { code: "GITHUB_CONFLICT", error: `Xung đột phiên bản trên nhánh "${branch}" (${msg || "HTTP " + status}).` };
+          }
+          return { code: "GITHUB_PUSH_FAILED", error: msg || `Đẩy mã lên GitHub thất bại (HTTP ${status}).` };
+        };
+
+        try {
+          // Helper: push single file via Contents API (auto-reads existing SHA to prevent false 409!)
+          const putSingleFile = async (targetBranch, fObj) => {
+            const encPath = fObj.path.split("/").map(encodeURIComponent).join("/");
+            let existingSha = undefined;
+            const checkR = await githubApiFetch(link.token, `/repos/${repoFull}/contents/${encPath}?ref=${encodeURIComponent(targetBranch)}`);
+            if (checkR.ok) {
+              const exD = await checkR.json().catch(() => ({}));
+              if (exD && typeof exD.sha === "string") existingSha = exD.sha;
+            } else if (checkR.status === 401) {
+              return { ok: false, status: 401, message: "Bad credentials" };
+            }
+            const payload = {
+              message,
+              content: utf8ToBase64(fObj.content),
+              branch: targetBranch
+            };
+            if (existingSha) payload.sha = existingSha;
+            const putR = await githubApiFetch(link.token, `/repos/${repoFull}/contents/${encPath}`, {
+              method: "PUT",
+              body: payload
+            });
+            const putD = await putR.json().catch(() => ({}));
+            if (!putR.ok) return { ok: false, status: putR.status, message: putD.message || `HTTP ${putR.status}` };
+            return {
+              ok: true,
+              commitSha: putD.commit?.sha || "",
+              commitUrl: putD.commit?.html_url || `https://github.com/${repoFull}/commits/${encodeURIComponent(targetBranch)}`,
+              action: existingSha ? "updated" : "created"
+            };
+          };
+
+          // Inspect base branch ref (detects empty repo vs existing repo!)
+          const refRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/ref/heads/${encodeURIComponent(branch)}`);
+          const refJson = await refRes.json().catch(() => ({}));
+          const isEmptyRepo = refRes.status === 409 || (refRes.status === 404 && String(refJson.message || "").toLowerCase().includes("empty"));
+
+          if (refRes.status === 401 || refRes.status === 403) {
+            const ce = classifyGhError(refRes.status, refJson.message);
+            return jsonRes(ce, refRes.status);
+          }
+
+          // Case 1: Empty repository (no commits yet) -> bootstrap via Contents API cleanly!
+          if (isEmptyRepo) {
+            const targetBranch = createBranch || branch || "main";
+            let lastCommitSha = "", lastCommitUrl = "";
+            const results = [];
+            for (const fObj of files) {
+              const pr = await putSingleFile(targetBranch, fObj);
+              if (!pr.ok) {
+                const ce = classifyGhError(pr.status, pr.message);
+                return jsonRes(ce, pr.status >= 400 ? pr.status : 502);
+              }
+              lastCommitSha = pr.commitSha;
+              lastCommitUrl = pr.commitUrl;
+              results.push({ path: fObj.path, action: pr.action });
+            }
+            return jsonRes({
+              ok: true,
+              repo: repoFull,
+              branch: targetBranch,
+              commitSha: lastCommitSha,
+              commitUrl: lastCommitUrl,
+              filesCount: results.length,
+              files: results,
+              bootstrappedEmptyRepo: true
+            });
+          }
+
+          if (!refRes.ok) {
+            const ce = classifyGhError(refRes.status, refJson.message);
+            return jsonRes(ce, refRes.status);
+          }
+
+          let baseCommitSha = refJson?.object?.sha;
+          if (!baseCommitSha) return jsonRes({ error: "Không lấy được mã commit hiện tại của nhánh.", code: "GITHUB_REF_ERROR" }, 502);
+
+          // Optional: create a fresh branch from base branch before pushing (protects default branch!)
+          if (createBranch && createBranch !== branch) {
+            const mkBr = await githubApiFetch(link.token, `/repos/${repoFull}/git/refs`, {
+              method: "POST",
+              body: { ref: `refs/heads/${createBranch}`, sha: baseCommitSha }
+            });
+            const mkD = await mkBr.json().catch(() => ({}));
+            if (!mkBr.ok) {
+              const ce = classifyGhError(mkBr.status, mkD.message);
+              return jsonRes(ce, mkBr.status);
+            }
+            branch = createBranch;
+          }
+
+          // Case 2: Single file push via Contents API (reads exact SHA -> zero false 409!)
+          if (files.length === 1) {
+            const pr = await putSingleFile(branch, files[0]);
+            if (!pr.ok) {
+              const ce = classifyGhError(pr.status, pr.message);
+              return jsonRes(ce, pr.status >= 400 ? pr.status : 502);
+            }
+            return jsonRes({
+              ok: true,
+              repo: repoFull,
+              branch,
+              commitSha: pr.commitSha,
+              commitUrl: pr.commitUrl,
+              filesCount: 1,
+              files: [{ path: files[0].path, action: pr.action }]
+            });
+          }
+
+          // Case 3: Multi-file ATOMIC commit via Git Data API (1 clean commit for all files, force: false!)
+          const baseCommitRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/commits/${baseCommitSha}`);
+          const baseCommitData = await baseCommitRes.json().catch(() => ({}));
+          if (!baseCommitRes.ok || !baseCommitData.tree?.sha) {
+            const ce = classifyGhError(baseCommitRes.status, baseCommitData.message);
+            return jsonRes(ce, baseCommitRes.status >= 400 ? baseCommitRes.status : 502);
+          }
+
+          const treeEntries = [];
+          for (const fObj of files) {
+            const blRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/blobs`, {
+              method: "POST",
+              body: { content: utf8ToBase64(fObj.content), encoding: "base64" }
+            });
+            const blData = await blRes.json().catch(() => ({}));
+            if (!blRes.ok || !blData.sha) {
+              const ce = classifyGhError(blRes.status, blData.message);
+              return jsonRes(ce, blRes.status >= 400 ? blRes.status : 502);
+            }
+            treeEntries.push({ path: fObj.path, mode: "100644", type: "blob", sha: blData.sha });
+          }
+
+          const newTreeRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/trees`, {
+            method: "POST",
+            body: { base_tree: baseCommitData.tree.sha, tree: treeEntries }
+          });
+          const newTreeData = await newTreeRes.json().catch(() => ({}));
+          if (!newTreeRes.ok || !newTreeData.sha) {
+            const ce = classifyGhError(newTreeRes.status, newTreeData.message);
+            return jsonRes(ce, newTreeRes.status >= 400 ? newTreeRes.status : 502);
+          }
+
+          const newCommitRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/commits`, {
+            method: "POST",
+            body: { message, tree: newTreeData.sha, parents: [baseCommitSha] }
+          });
+          const newCommitData = await newCommitRes.json().catch(() => ({}));
+          if (!newCommitRes.ok || !newCommitData.sha) {
+            const ce = classifyGhError(newCommitRes.status, newCommitData.message);
+            return jsonRes(ce, newCommitRes.status >= 400 ? newCommitRes.status : 502);
+          }
+
+          const updRefRes = await githubApiFetch(link.token, `/repos/${repoFull}/git/refs/heads/${encodeURIComponent(branch)}`, {
+            method: "PATCH",
+            body: { sha: newCommitData.sha, force: false }
+          });
+          const updRefData = await updRefRes.json().catch(() => ({}));
+          if (!updRefRes.ok) {
+            const ce = classifyGhError(updRefRes.status, updRefData.message);
+            return jsonRes(ce, updRefRes.status >= 400 ? updRefRes.status : 502);
+          }
+
+          return jsonRes({
+            ok: true,
+            repo: repoFull,
+            branch,
+            commitSha: newCommitData.sha,
+            commitUrl: newCommitData.html_url || `https://github.com/${repoFull}/commit/${newCommitData.sha}`,
+            filesCount: files.length,
+            files: files.map(f => ({ path: f.path, action: "committed" }))
+          });
+        } catch (e) {
+          return jsonRes({ error: "Mất kết nối tới GitHub: " + e.message, code: "GITHUB_NETWORK_ERROR" }, 502);
+        }
       }
 
       
@@ -3262,7 +4131,7 @@ ${rawText}`;
       if (path === "/sync/chats" && request.method === "POST") {
         const chat = await request.json();
         if (!chat.id) return jsonRes({ error: "Thiếu chat id" }, 400);
-        const slim = {
+        const slimIncoming = {
           ...chat,
           workspaceFiles: Array.isArray(chat.workspaceFiles)
             ? chat.workspaceFiles.slice(0, 12).map(f => ({
@@ -3276,9 +4145,80 @@ ${rawText}`;
             genImg: m.genImg && m.genImg.length < 2000 ? m.genImg : undefined
           }))
         };
+        const incomingUpdatedAt = safeInt(chat.updatedAt, Date.now(), 0);
+        const existingRow = await db.prepare("SELECT data_json, updated_at FROM user_chats WHERE id = ? AND email = ?")
+          .bind(chat.id, user.email).first().catch(() => null);
+        let finalChat = { ...slimIncoming, updatedAt: incomingUpdatedAt };
+        let merged = false;
+
+        if (existingRow && existingRow.data_json) {
+          let existingChat = null;
+          try { existingChat = JSON.parse(existingRow.data_json); } catch {}
+          const existingUpdatedAt = safeInt(existingRow.updated_at || existingChat?.updatedAt, 0, 0);
+          const isStalePush = existingUpdatedAt > incomingUpdatedAt;
+          const isNearConcurrent = !isStalePush && (incomingUpdatedAt - existingUpdatedAt) <= 5000;
+          if (existingChat && Array.isArray(existingChat.messages) && (isStalePush || isNearConcurrent)) {
+            const byKey = new Map();
+            const msgKey = (m, idx) => m?.id ? `id:${m.id}` : `fb:${m?.role || "x"}:${m?.ts || idx}:${String(m?.content || "").slice(0, 32)}`;
+            const orderList = [];
+            const putMsg = (m, idx, preferIncoming) => {
+              const k = msgKey(m, idx);
+              if (!byKey.has(k)) {
+                byKey.set(k, m);
+                orderList.push(k);
+              } else {
+                const prev = byKey.get(k);
+                const prevLen = String(prev?.content || "").length;
+                const curLen = String(m?.content || "").length;
+                const prevTs = safeInt(prev?.ts, 0, 0);
+                const curTs = safeInt(m?.ts, 0, 0);
+                if (curTs > prevTs || (curTs === prevTs && (curLen > prevLen || (curLen === prevLen && preferIncoming)))) {
+                  byKey.set(k, m);
+                }
+              }
+            };
+            existingChat.messages.forEach((m, i) => putMsg(m, i, false));
+            const hadExtraExisting = existingChat.messages.some((m, i) => {
+              const k = msgKey(m, i);
+              return !slimIncoming.messages.some((im, j) => msgKey(im, j) === k);
+            });
+            if (isStalePush || hadExtraExisting) {
+              slimIncoming.messages.forEach((m, i) => putMsg(m, i, !isStalePush));
+              const mergedMsgs = orderList
+                .map((k, idx) => ({ m: byKey.get(k), idx }))
+                .sort((a, b) => {
+                  const ta = safeInt(a.m?.ts, 0, 0);
+                  const tb = safeInt(b.m?.ts, 0, 0);
+                  if (ta && tb && ta !== tb) return ta - tb;
+                  return a.idx - b.idx;
+                })
+                .map(x => x.m)
+                .slice(-60);
+              const mergedFilesMap = new Map();
+              for (const f of [...(existingChat.workspaceFiles || []), ...(slimIncoming.workspaceFiles || [])]) {
+                if (f?.id || f?.name) mergedFilesMap.set(f.id || f.name, f);
+              }
+              const mergedFiles = mergedFilesMap.size ? Array.from(mergedFilesMap.values()).slice(0, 12) : undefined;
+              const bestTitle = isStalePush
+                ? (existingChat.title && existingChat.title !== "Chat mới" ? existingChat.title : slimIncoming.title)
+                : (slimIncoming.title && slimIncoming.title !== "Chat mới" ? slimIncoming.title : existingChat.title);
+              finalChat = {
+                ...(isStalePush ? slimIncoming : existingChat),
+                ...(isStalePush ? existingChat : slimIncoming),
+                title: (bestTitle || "Chat").slice(0, 120),
+                pinned: Boolean(existingChat.pinned || slimIncoming.pinned),
+                workspaceFiles: mergedFiles,
+                messages: mergedMsgs,
+                updatedAt: Math.max(existingUpdatedAt, incomingUpdatedAt)
+              };
+              merged = true;
+            }
+          }
+        }
+
         await db.prepare("INSERT INTO user_chats (id, email, title, pinned, mode, data_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, pinned=excluded.pinned, mode=excluded.mode, data_json=excluded.data_json, updated_at=excluded.updated_at")
-          .bind(chat.id, user.email, (chat.title || "Chat").slice(0, 120), chat.pinned ? 1 : 0, chat.mode || "chat", JSON.stringify(slim), chat.updatedAt || Date.now()).run();
-        return jsonRes({ ok: true });
+          .bind(finalChat.id, user.email, (finalChat.title || "Chat").slice(0, 120), finalChat.pinned ? 1 : 0, finalChat.mode || "chat", JSON.stringify(finalChat), finalChat.updatedAt || Date.now()).run();
+        return jsonRes({ ok: true, merged, chat: merged ? finalChat : undefined });
       }
       if (path.startsWith("/sync/chats/") && request.method === "DELETE") {
         await db.prepare("DELETE FROM user_chats WHERE id = ? AND email = ?").bind(decodeURIComponent(path.slice("/sync/chats/".length)), user.email).run();
@@ -3660,19 +4600,23 @@ ${rawText}`;
           const secRes = await db.prepare("SELECT * FROM security_logs ORDER BY created_at DESC LIMIT 60").all();
           const fbRes = await db.prepare("SELECT * FROM fallback_alerts ORDER BY created_at DESC LIMIT 50").all().catch(() => ({ results: [] }));
           const giftRes = await db.prepare("SELECT * FROM gift_codes ORDER BY created_at DESC LIMIT 60").all().catch(() => ({ results: [] }));
+          const sessCountsRes = await db.prepare("SELECT email, COUNT(*) as cnt FROM user_sessions WHERE revoked_at IS NULL AND expires_at > ? GROUP BY email").bind(Date.now()).all().catch(() => ({ results: [] }));
+          const sessCountMap = new Map((sessCountsRes.results || []).map(r => [r.email, safeInt(r.cnt, 0)]));
           const today = todayVN();
 
           const users = (usersRes.results || []).map(u => {
             let devs = []; try { devs = JSON.parse(u.device_ids || "[]"); } catch {}
             const t = TIER_ORDER.includes(u.key_tier) ? u.key_tier : (u.plan_type === "week" ? "classic" : "pro");
             const lim = u.role === "admin" ? { daily_msgs: 999999, daily_tokens: 999999999 } : (cfg.tier_limits?.[t] || DEFAULT_CONFIG.tier_limits.classic);
+            const activeSessCnt = sessCountMap.get(u.email) || 0;
             return {
               ...u,
               must_change_password: Boolean(u.must_change_password),
               password_changed_at: u.password_changed_at || null,
               key_tier: u.role === "admin" ? "admin" : t,
               tier_label: u.role === "admin" ? "ADMIN" : (TIER_LABELS[t] || t),
-              deviceCount: devs.length,
+              deviceCount: activeSessCnt || devs.length,
+              activeSessions: activeSessCnt,
               daily_msg_count: u.last_usage_date === today ? safeInt(u.daily_msg_count, 0) : 0,
               daily_token_count: u.last_usage_date === today ? safeInt(u.daily_token_count, 0) : 0,
               daily_msg_limit: lim.daily_msgs,
@@ -3692,13 +4636,14 @@ ${rawText}`;
             fostaKeysCount: (cfg.providers || []).reduce((a, p) => a + (p.api_keys || []).length, 0),
             googleOAuthReady: Boolean((cfg.google_oauth?.client_id || env.GOOGLE_CLIENT_ID || "").trim()),
             googleApkReady: Boolean((cfg.google_oauth?.client_id || env.GOOGLE_CLIENT_ID || "").trim() && (cfg.google_oauth?.client_secret || env.GOOGLE_CLIENT_SECRET || "").trim()),
+            githubOAuthReady: Boolean((cfg.github_oauth?.client_id || env.GITHUB_CLIENT_ID || "").trim() && (cfg.github_oauth?.client_secret || env.GITHUB_CLIENT_SECRET || "").trim()),
             emailReady: Boolean((cfg.email_config?.api_key || "").trim()),
             composioReady: Boolean(cfg.composio_config?.enabled && (cfg.composio_config?.api_key || "").trim()),
             vietqrBankReady: Boolean((cfg.billing_config?.account_no || "").trim()),
             vietqrWebhookReady: Boolean((cfg.billing_config?.webhook_secret || env.VIETQR_WEBHOOK_SECRET || "").trim()),
             trialEnabled: cfg.trial_config?.enabled !== false
           };
-          return jsonRes({ ok: true, backendVersion: "6.4", setupHealth, routeStats: routeStatsRes.results || [], orders: ordersRes.results || [], analytics, users, keys: keysRes.results || [], resetRequests: resetsRes.results || [], securityLogs: secRes.results || [], fallbackAlerts: fbRes.results || [], giftCodes: giftRes.results || [], config: cfg, planLabels: PLAN_LABELS, tierLabels: TIER_LABELS });
+          return jsonRes({ ok: true, backendVersion: "6.5", setupHealth, routeStats: routeStatsRes.results || [], orders: ordersRes.results || [], analytics, users, keys: keysRes.results || [], resetRequests: resetsRes.results || [], securityLogs: secRes.results || [], fallbackAlerts: fbRes.results || [], giftCodes: giftRes.results || [], config: cfg, planLabels: PLAN_LABELS, tierLabels: TIER_LABELS });
         }
 
         if (path === "/admin/keys/create" && request.method === "POST") {
@@ -3744,7 +4689,11 @@ ${rawText}`;
             if (row?.bound_email) await db.prepare("UPDATE users SET key_expires_at = ? WHERE email = ?").bind(newExp, row.bound_email).run();
           } else if (act === "reset_devices") {
             const row = await db.prepare("SELECT bound_email FROM license_keys WHERE key_code = ?").bind(code).first();
-            if (row?.bound_email) await db.prepare("UPDATE users SET device_ids = '[]' WHERE email = ?").bind(row.bound_email).run();
+            if (row?.bound_email) {
+              const nowR = Date.now();
+              await db.prepare("UPDATE users SET device_ids = '[]', sessions_revoked_before = ? WHERE email = ?").bind(nowR, row.bound_email).run();
+              await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL").bind(nowR, row.bound_email).run().catch(() => {});
+            }
           }
           return jsonRes({ ok: true });
         }
@@ -3756,15 +4705,23 @@ ${rawText}`;
           const forceFlag = email === getAdminEmail(env) ? 0 : 1;
           await db.prepare("UPDATE users SET password_hash = ?, pwd_version = pwd_version + 1, must_change_password = ? WHERE email = ?")
             .bind(await hashPassword(np), forceFlag, email).run();
+          await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL").bind(Date.now(), email).run().catch(() => {});
           return jsonRes({ ok: true, email, newPassword: np });
         }
 
         if (path === "/admin/users/action" && request.method === "POST") {
           const b = await request.json(), email = (b.email || "").trim().toLowerCase();
           if (email === getAdminEmail(env) && b.action === "ban") return jsonRes({ error: "Không thể khóa Admin." }, 400);
-          if (b.action === "ban") await db.prepare("UPDATE users SET banned = 1, pwd_version = pwd_version + 1 WHERE email = ?").bind(email).run();
+          if (b.action === "ban") {
+            await db.prepare("UPDATE users SET banned = 1, pwd_version = pwd_version + 1 WHERE email = ?").bind(email).run();
+            await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL").bind(Date.now(), email).run().catch(() => {});
+          }
           else if (b.action === "unban") await db.prepare("UPDATE users SET banned = 0 WHERE email = ?").bind(email).run();
-          else if (b.action === "reset_devices") await db.prepare("UPDATE users SET device_ids = '[]' WHERE email = ?").bind(email).run();
+          else if (b.action === "reset_devices") {
+            const nowR = Date.now();
+            await db.prepare("UPDATE users SET device_ids = '[]', sessions_revoked_before = ? WHERE email = ?").bind(nowR, email).run();
+            await db.prepare("UPDATE user_sessions SET revoked_at = ? WHERE email = ? AND revoked_at IS NULL").bind(nowR, email).run().catch(() => {});
+          }
           else if (b.action === "reset_daily_usage") await db.prepare("UPDATE users SET daily_msg_count = 0, daily_token_count = 0, last_usage_date = ? WHERE email = ?").bind(todayVN(), email).run();
           else if (b.action === "clear_key") await db.prepare("UPDATE users SET active_key = NULL, plan_type = NULL, key_expires_at = NULL WHERE email = ?").bind(email).run();
           return jsonRes({ ok: true });
@@ -3816,6 +4773,7 @@ ${rawText}`;
             } : cfg.contacts,
             search_config: b.search_config ? { ...cfg.search_config, ...b.search_config } : cfg.search_config,
             google_oauth: b.google_oauth ? { ...cfg.google_oauth, ...b.google_oauth } : cfg.google_oauth,
+            github_oauth: b.github_oauth ? { ...(cfg.github_oauth || DEFAULT_CONFIG.github_oauth), ...b.github_oauth } : (cfg.github_oauth || DEFAULT_CONFIG.github_oauth),
             email_config: b.email_config ? { ...cfg.email_config, ...b.email_config } : cfg.email_config,
             holiday_promo: b.holiday_promo ? { ...cfg.holiday_promo, ...b.holiday_promo } : cfg.holiday_promo,
             composio_config: b.composio_config ? { ...cfg.composio_config, ...b.composio_config } : cfg.composio_config,

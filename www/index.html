@@ -69,6 +69,8 @@
         <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
         <span>Tiếp tục với Google</span>
       </button>
+      <div id="v65-auth-status" class="v65-auth-status" style="display:none;" role="status" aria-live="polite"></div>
+      <button type="button" id="btn-google-manual-code" class="v65-link-btn" style="display:none;" onclick="window.v65OpenManualAuthCodeModal && window.v65OpenManualAuthCodeModal()">Đã chọn tài khoản ở trình duyệt nhưng chưa vào app? Dán mã đăng nhập</button>
       <div class="auth-or-row">hoặc dùng Email</div>
     </div>
 
@@ -766,6 +768,8 @@
       <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); checkAppUpdate(false)"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span>Kiểm tra cập nhật (v__APP_VERSION_NAME__)</span></span><span style="color:var(--ink-3);">›</span></button>
       <button type="button" id="set-server-row" class="s-row tap-soft" style="display:none;" onclick="closeSettingsSheet(); openServerUrlModal()"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/></svg><span>Địa chỉ Server Cloudflare</span></span><span style="color:var(--ink-3);">›</span></button>
       <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); openSelfChangePasswordModal()"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Đổi mật khẩu</span></span><span style="color:var(--ink-3);">›</span></button>
+      <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); window.v65OpenSessionsModal && window.v65OpenSessionsModal()"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="2"/><path d="M6 18h6"/><rect x="16" y="8" width="6" height="12" rx="1.5"/></svg><span>Thiết bị &amp; Phiên đăng nhập</span></span><span style="color:var(--ink-3);">›</span></button>
+      <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); window.v65OpenGithubHubModal && window.v65OpenGithubHubModal()"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg><span>Liên kết GitHub &amp; Đẩy mã nguồn</span></span><span id="set-gh-badge" class="tag-quiet" style="font-size:11px;">›</span></button>
       <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); showKeyGate(true)"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3"/></svg><span>Nhập hoặc gia hạn Key</span></span></button>
       <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); openRedeemGiftModal()"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="13" rx="2"/><path d="M12 8v13M3 12h18M12 8H7.5a2.5 2.5 0 1 1 0-5C11 3 12 8 12 8Zm0 0h4.5a2.5 2.5 0 1 0 0-5C13 3 12 8 12 8Z"/></svg><span>Nhập mã quà tặng (Voucher)</span></span><span style="color:var(--ink-3);">›</span></button>
       <button type="button" class="s-row tap-soft" onclick="closeSettingsSheet(); openBackupRestoreModal()"><span class="s-row-l"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg><span>Sao lưu &amp; Khôi phục (.json)</span></span><span style="color:var(--ink-3);">›</span></button>
@@ -801,6 +805,7 @@
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
       <button type="button" id="btn-cv-mode" class="btn-s tap" onclick="toggleCanvasMode()">Xem trước</button>
       <button type="button" class="btn-s tap" onclick="exportCanvasHtmlFile()">Xuất .html</button>
+      <button type="button" class="btn-s tap" onclick="window.v65PushCanvas && window.v65PushCanvas()">Đẩy GitHub</button>
       <button type="button" class="btn-p tap" onclick="saveCanvasLib()">Lưu</button>
     </div>
   </div>
@@ -894,18 +899,37 @@ window.__APP_META__ = {
   repo: "__GITHUB_REPO__".startsWith("__") ? "bangnguyentx/BANG_GPT_plus" : "__GITHUB_REPO__",
   workerUrl: "__DEFAULT_WORKER_URL__".startsWith("__") ? "" : "__DEFAULT_WORKER_URL__"
 };
-// Capture ?auth_code= / ?reset_token= immediately BEFORE boot() to prevent #web-landing hijack
+// Capture ?auth_code= / ?auth_error= / ?github_linked= / ?reset_token= immediately BEFORE boot() to prevent #web-landing hijack
 (function earlyAuthCapture() {
   try {
     var sp = new URLSearchParams(window.location.search || "");
     var authCode = sp.get("auth_code") || "";
     var authToken = sp.get("auth_token") || "";
+    var authError = sp.get("auth_error") || "";
     var resetTok = sp.get("reset_token") || "";
-    if (authCode || authToken || resetTok) {
+    var ghLinked = sp.get("github_linked") || "";
+    var ghLogin = sp.get("gh_login") || "";
+    var ghError = sp.get("github_error") || "";
+    window.__V65_EARLY_PARAMS__ = {
+      authCode: authCode,
+      authToken: authToken,
+      authError: authError,
+      isNew: sp.get("isNew") === "1",
+      ghLinked: ghLinked === "1",
+      ghLogin: ghLogin,
+      ghError: ghError
+    };
+    if (authCode || authToken || authError || resetTok || ghLinked || ghError) {
       window.__SKIP_WEB_LANDING__ = true;
       if (authCode) {
         window.__V64_PENDING_AUTH_CODE__ = authCode;
         window.__V64_PENDING_AUTH_NEW__ = sp.get("isNew") === "1";
+      }
+      if (authToken) {
+        window.__V65_PENDING_AUTH_TOKEN__ = authToken;
+      }
+      if (authError) {
+        window.__V65_PENDING_AUTH_ERROR__ = authError;
       }
       if (resetTok) {
         window.__V64_PENDING_RESET_TOKEN__ = resetTok;
@@ -955,5 +979,6 @@ window.__APP_META__ = {
 <script src="v62-engine.js"></script>
 <script src="v63-engine.js"></script>
 <script src="v64-engine.js"></script>
+<script src="v65-engine.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'apiai-v64-shell-v1';
+const CACHE_NAME = 'apiai-v65-shell-v1';
 const ASSETS = [
   './',
   './index.html',
@@ -15,6 +15,7 @@ const ASSETS = [
   './v62-engine.js',
   './v63-engine.js',
   './v64-engine.js',
+  './v65-engine.js',
   './logo.png',
   './logo-mark.png',
   './manifest.json'
@@ -62,8 +63,9 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const u = new URL(e.request.url);
   if (u.origin !== self.location.origin) return;
-  // Never intercept API endpoints if same-origin proxy exists
-  if (/^\/(ai|auth|admin|billing|sync|mcp|connectors|public|usage|webhook)\//.test(u.pathname)) return;
+  // Never intercept API endpoints or OAuth/GitHub callback navigations
+  if (/^\/(ai|auth|admin|billing|sync|mcp|connectors|public|usage|webhook|github)\//.test(u.pathname)) return;
+  if (u.search && /[?&](auth_code|auth_token|auth_error|reset_token|github_linked|github_error)=/.test(u.search)) return;
 
   e.respondWith(
     fetch(e.request, { cache: 'no-cache' }).then(res => {

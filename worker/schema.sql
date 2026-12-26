@@ -296,3 +296,35 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   window_start INTEGER NOT NULL,
   blocked_until INTEGER NOT NULL DEFAULT 0
 );
+
+-- v6.5 Tables: Multi-Device Concurrent Sessions & Encrypted GitHub Account Links
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  device_name TEXT NOT NULL DEFAULT 'Thiết bị không tên',
+  platform TEXT NOT NULL DEFAULT 'web',
+  user_agent TEXT DEFAULT '',
+  ip_hint TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER DEFAULT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_email ON user_sessions(email, revoked_at, last_seen_at);
+
+CREATE TABLE IF NOT EXISTS user_github_links (
+  email TEXT PRIMARY KEY,
+  github_id TEXT DEFAULT '',
+  github_login TEXT NOT NULL,
+  github_name TEXT DEFAULT '',
+  avatar_url TEXT DEFAULT '',
+  auth_mode TEXT NOT NULL DEFAULT 'pat',
+  scopes TEXT DEFAULT '',
+  token_enc TEXT NOT NULL,
+  selected_repo TEXT DEFAULT '',
+  selected_branch TEXT DEFAULT '',
+  connected_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
