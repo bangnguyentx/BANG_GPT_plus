@@ -1179,32 +1179,79 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KS_PASS" ]; then
-            PASS="$(openssl rand -hex 16)"
-          else
-            PASS="$KS_PASS"
-          fi
-          ALIAS="${KEY_ALIAS:-chatgptkey}"
-          KPASS="${KEY_PASS:-$PASS}"
-          echo "::add-mask::$PASS"
-          echo "::add-mask::$KPASS"
-          echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
-          echo "KEY_PASS=$KPASS" >> "$GITHUB_ENV"
+          PASS="$(printf '%s' "$KS_PASS" | tr -d '\r\n')"
+          ALIAS="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          ALIAS="${ALIAS:-chatgptkey}"
+          KPASS="$(printf '%s' "$KEY_PASS" | tr -d '\r\n')"
+          if [ -n "$PASS" ]; then echo "::add-mask::$PASS"; fi
+          if [ -n "$KPASS" ]; then echo "::add-mask::$KPASS"; fi
 
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks
+          if [ -n "$(printf '%s' "$KEYSTORE_B64" | tr -d '\r\n[:space:]')" ]; then
+            if [ -z "$PASS" ]; then
+              echo "::error::Da phat hien secret ANDROID_KEYSTORE_BASE64 nhung thieu secret ANDROID_KEYSTORE_PASSWORD. Hay bo sung ANDROID_KEYSTORE_PASSWORD (mat khau da dung khi tao release.jks) trong GitHub Repo -> Settings -> Secrets and variables -> Actions roi chay lai workflow."
+              exit 1
+            fi
+            if ! printf '%s' "$KEYSTORE_B64" | tr -d '\r\n[:space:]' | base64 -d > android/app/release.jks; then
+              echo "::error::Khong giai ma duoc secret ANDROID_KEYSTORE_BASE64 (Base64 khong hop le)."
+              exit 1
+            fi
+            if ! keytool -list -keystore android/app/release.jks -alias "$ALIAS" -storepass "$PASS" >/dev/null 2>&1; then
+              PASS_TRIM="$(printf '%s' "$PASS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+              if [ -n "$PASS_TRIM" ] && [ "$PASS_TRIM" != "$PASS" ] && keytool -list -keystore android/app/release.jks -alias "$ALIAS" -storepass "$PASS_TRIM" >/dev/null 2>&1; then
+                PASS="$PASS_TRIM"
+                echo "::add-mask::$PASS"
+              else
+                echo "::error::Khong mo duoc android/app/release.jks voi alias '${ALIAS}'. Kiem tra lai secret ANDROID_KEYSTORE_PASSWORD va ANDROID_KEY_ALIAS trong GitHub Repo -> Settings -> Secrets and variables -> Actions."
+                exit 1
+              fi
+            fi
+            KPASS="${KPASS:-$PASS}"
+            echo "::add-mask::$KPASS"
+            VERIFY_TMP="$(mktemp /tmp/apiai-ks-verify-XXXXXX.p12)"
+            rm -f "$VERIFY_TMP"
+            if ! keytool -importkeystore -srckeystore android/app/release.jks -srcstorepass "$PASS" -srcalias "$ALIAS" -srckeypass "$KPASS" -destkeystore "$VERIFY_TMP" -deststoretype PKCS12 -deststorepass "verify123456" -noprompt >/dev/null 2>&1; then
+              KPASS_TRIM="$(printf '%s' "$KPASS" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+              rm -f "$VERIFY_TMP"
+              if [ -n "$KPASS_TRIM" ] && [ "$KPASS_TRIM" != "$KPASS" ] && keytool -importkeystore -srckeystore android/app/release.jks -srcstorepass "$PASS" -srcalias "$ALIAS" -srckeypass "$KPASS_TRIM" -destkeystore "$VERIFY_TMP" -deststoretype PKCS12 -deststorepass "verify123456" -noprompt >/dev/null 2>&1; then
+                KPASS="$KPASS_TRIM"
+                echo "::add-mask::$KPASS"
+              else
+                rm -f "$VERIFY_TMP"
+                echo "::error::Mat khau key khong khop voi alias '${ALIAS}' trong release.jks. Kiem tra lai secret ANDROID_KEY_PASSWORD (hoac ANDROID_KEYSTORE_PASSWORD)."
+                exit 1
+              fi
+            fi
+            rm -f "$VERIFY_TMP"
             echo "generated=false" >> "$GITHUB_OUTPUT"
-            echo "Da nap Keystore co dinh tu GitHub Secrets."
+            echo "Da nap va xac thuc Keystore co dinh tu GitHub Secrets (alias: ${ALIAS})."
           else
+            if [ -z "$PASS" ]; then
+              PASS="$(openssl rand -hex 16)"
+              echo "::add-mask::$PASS"
+            fi
+            KPASS="${KPASS:-$PASS}"
+            echo "::add-mask::$KPASS"
             keytool -genkey -v -keystore android/app/release.jks \
               -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass "$PASS" -keypass "$KPASS" \
               -dname "CN=APIAI, OU=App, O=BangDev, L=HungYen, S=VN, C=VN"
+            keytool -list -keystore android/app/release.jks -alias "$ALIAS" -storepass "$PASS" >/dev/null
             mkdir -p keystore-export
             base64 -w 0 android/app/release.jks > keystore-export/ANDROID_KEYSTORE_BASE64.txt
             echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
+
+          {
+            echo "KS_PASS<<__APIAI_ENV_EOF__"
+            printf '%s\n' "$PASS"
+            echo "__APIAI_ENV_EOF__"
+            echo "KEY_ALIAS<<__APIAI_ENV_EOF__"
+            printf '%s\n' "$ALIAS"
+            echo "__APIAI_ENV_EOF__"
+            echo "KEY_PASS<<__APIAI_ENV_EOF__"
+            printf '%s\n' "$KPASS"
+            echo "__APIAI_ENV_EOF__"
+          } >> "$GITHUB_ENV"
 
       - name: Cấu hình AndroidManifest, Google Maven Mirror và Signing Release
         env:
